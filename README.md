@@ -250,3 +250,13 @@ cómo instalar Microsoft Edge WebView2 y abre el launcher clásico.
 - El puerto VPS por defecto es 38810. Por ejemplo, `--vps 127.0.0.1` es válido.
 - Los perfiles y enlaces contienen el token E2E y el secreto VPS. Compártelos en privado.
 `--force-relay` es un alias de `--transport relay` para las pruebas E2E.
+
+## v2.2 — VikingoCloud
+
+Cuenta opcional, hosts sincronizados y códigos cortos de acceso con aprobación
+en vivo. El modo LAN y los perfiles offline siguen disponibles.
+El secreto de sesión cloud se guarda en LOCALAPPDATA protegido por Windows DPAPI.
+El servicio vikingo-cloud usa SQLite, Argon2id y tokens de sesión con TTL de 30 días.
+Para pruebas locales, cambia el servidor cloud a http://127.0.0.1:38820.
+En producción usa HTTPS y sigue deploy/VPS_DEPLOY.md. Los códigos no entregan
+credenciales hasta que el dueño del Host aprueba la solicitud.

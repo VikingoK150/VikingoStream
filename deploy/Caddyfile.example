@@ -1,0 +1,5 @@
+stream.vikingonet.com {
+    reverse_proxy 127.0.0.1:38820 {
+        header_up X-Real-IP {remote_host}
+    }
+}

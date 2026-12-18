@@ -5,3 +5,7 @@
 .DS_Store
 Thumbs.db
 *.vikingo
+*.db
+*.db-wal
+*.db-shm
+cloud_*_session.json

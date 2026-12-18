@@ -1,0 +1,764 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs, io,
+    path::PathBuf,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use vikingo_proto::profile::ConnectionProfile;
+use windows::{
+    core::{w, Error, PCWSTR},
+    Win32::{
+        Foundation::{LocalFree, HLOCAL},
+        Networking::WinHttp::*,
+        Security::Cryptography::{
+            CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        },
+    },
+};
+const DEFAULT_URL: &str = "https://stream.vikingonet.com";
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(Some(0)).collect()
+}
+fn url(input: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(input.trim()).map_err(|_| "URL cloud inválida.")?;
+    let host = parsed.host_str().ok_or("Servidor cloud inválido.")?;
+    if !(parsed.scheme() == "https"
+        || (parsed.scheme() == "http" && matches!(host, "127.0.0.1" | "localhost" | "[::1]")))
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != "/"
+    {
+        return Err("Usa HTTPS para la nube; HTTP solo se permite en loopback.".into());
+    }
+    Ok(parsed.origin().ascii_serialization())
+}
+struct Handle(*mut core::ffi::c_void);
+impl Handle {
+    fn check(raw: *mut core::ffi::c_void) -> Result<Self, String> {
+        if raw.is_null() {
+            Err(Error::from_thread().to_string())
+        } else {
+            Ok(Self(raw))
+        }
+    }
+}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = WinHttpCloseHandle(self.0);
+        }
+    }
+}
+#[derive(Clone)]
+struct HttpError {
+    status: u32,
+    message: String,
+}
+fn http(
+    base: &str,
+    token: Option<&str>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, HttpError> {
+    let result = (|| -> Result<Value, HttpError> {
+        let err = |message: String| HttpError { status: 0, message };
+        let parsed = url::Url::parse(base).map_err(|e| err(e.to_string()))?;
+        let server = wide(
+            parsed
+                .host_str()
+                .ok_or_else(|| err("Servidor inválido.".into()))?,
+        );
+        let port = parsed
+            .port_or_known_default()
+            .ok_or_else(|| err("Puerto inválido.".into()))?;
+        let verb = wide(method);
+        let object = wide(path);
+        let bytes = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|e| err(e.to_string()))?
+            .unwrap_or_default();
+        let mut headers =
+            String::from("Content-Type: application/json\r\nAccept: application/json\r\n");
+        if let Some(token) = token {
+            headers.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        let headers: Vec<u16> = headers.encode_utf16().collect();
+        unsafe {
+            let session = Handle::check(WinHttpOpen(
+                w!("VikingoStream/2.2"),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ))
+            .map_err(err)?;
+            WinHttpSetTimeouts(session.0, 2500, 2500, 3000, 3000)
+                .map_err(|e| err(e.to_string()))?;
+            let connect =
+                Handle::check(WinHttpConnect(session.0, PCWSTR(server.as_ptr()), port, 0))
+                    .map_err(err)?;
+            let flags = if parsed.scheme() == "https" {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            };
+            let request = Handle::check(WinHttpOpenRequest(
+                connect.0,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(object.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
+            ))
+            .map_err(err)?;
+            WinHttpSetOption(
+                Some(request.0),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()),
+            )
+            .map_err(|e| err(e.to_string()))?;
+            WinHttpSendRequest(
+                request.0,
+                Some(&headers),
+                (!bytes.is_empty()).then_some(bytes.as_ptr().cast()),
+                bytes.len() as u32,
+                bytes.len() as u32,
+                0,
+            )
+            .map_err(|e| err(e.to_string()))?;
+            WinHttpReceiveResponse(request.0, std::ptr::null_mut())
+                .map_err(|e| err(e.to_string()))?;
+            let mut status = 0u32;
+            let mut size = 4;
+            let mut index = 0;
+            WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some((&mut status as *mut u32).cast()),
+                &mut size,
+                &mut index,
+            )
+            .map_err(|e| err(e.to_string()))?;
+            let mut response = vec![];
+            let mut buffer = [0u8; 8192];
+            loop {
+                let mut read = 0;
+                WinHttpReadData(
+                    request.0,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as u32,
+                    &mut read,
+                )
+                .map_err(|e| err(e.to_string()))?;
+                if read == 0 {
+                    break;
+                }
+                if response.len() + read as usize > 1024 * 1024 {
+                    return Err(err("Respuesta cloud demasiado grande.".into()));
+                }
+                response.extend_from_slice(&buffer[..read as usize]);
+            }
+            let value: Value = serde_json::from_slice(&response)
+                .unwrap_or_else(|_| json!({"error":"Respuesta del servidor inválida."}));
+            if !(200..300).contains(&status) {
+                return Err(HttpError {
+                    status,
+                    message: value["error"]
+                        .as_str()
+                        .unwrap_or("Error de servidor cloud.")
+                        .into(),
+                });
+            }
+            Ok(value)
+        }
+    })();
+    result.map_err(|mut e| {
+        if e.status == 0 {
+            e.message = format!("No se pudo conectar con VikingoCloud: {}", e.message)
+        }
+        e
+    })
+}
+fn protect(data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
+    unsafe {
+        let input = CRYPT_INTEGER_BLOB {
+            cbData: data.len() as u32,
+            pbData: data.as_ptr() as *mut u8,
+        };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        if encrypt {
+            CryptProtectData(
+                &input,
+                w!("VikingoCloud session"),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        }
+        .map_err(io::Error::other)?;
+        let result = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(out.pbData.cast())));
+        Ok(result)
+    }
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn unhex(value: &str) -> Option<Vec<u8>> {
+    if !value.is_ascii() || value.len() % 2 != 0 {
+        return None;
+    }
+    (0..value.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&value[i..i + 2], 16).ok())
+        .collect()
+}
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    url: String,
+    protected_token: Option<String>,
+}
+struct Job {
+    epoch: u64,
+    join_seq: u64,
+    tag: &'static str,
+    url: String,
+    token: Option<String>,
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+}
+struct Reply {
+    epoch: u64,
+    join_seq: u64,
+    tag: &'static str,
+    result: Result<Value, HttpError>,
+}
+pub struct CloudUi {
+    file: Option<PathBuf>,
+    url: String,
+    token: Option<String>,
+    user: Option<Value>,
+    hosts: Vec<Value>,
+    codes: Vec<Value>,
+    requests: Vec<Value>,
+    error: String,
+    join: Option<Value>,
+    join_state: String,
+    join_save: bool,
+    join_seq: u64,
+    epoch: u64,
+    tx: mpsc::Sender<Job>,
+    rx: mpsc::Receiver<Reply>,
+    inflight: usize,
+    next_heartbeat: Instant,
+    next_requests: Instant,
+    next_refresh: Instant,
+    next_poll: Instant,
+    pub sync_needed: bool,
+}
+impl CloudUi {
+    pub fn new(host: bool) -> Self {
+        let file = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|p| {
+                p.join("VikingoStream").join(if host {
+                    "cloud_host_session.json"
+                } else {
+                    "cloud_client_session.json"
+                })
+            });
+        let saved = file
+            .as_ref()
+            .and_then(|file| fs::read(file).ok())
+            .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok());
+        let address = saved
+            .as_ref()
+            .and_then(|s| url(&s.url).ok())
+            .unwrap_or_else(|| DEFAULT_URL.into());
+        let token = saved
+            .and_then(|s| s.protected_token)
+            .and_then(|s| unhex(&s))
+            .and_then(|v| protect(&v, false).ok())
+            .and_then(|v| String::from_utf8(v).ok())
+            .filter(|s| s.len() == 64);
+        let (tx, work) = mpsc::channel::<Job>();
+        let (done, rx) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok(job) = work.recv() {
+                let result = http(
+                    &job.url,
+                    job.token.as_deref(),
+                    job.method,
+                    &job.path,
+                    job.body.as_ref(),
+                );
+                if done
+                    .send(Reply {
+                        epoch: job.epoch,
+                        join_seq: job.join_seq,
+                        tag: job.tag,
+                        result,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let now = Instant::now();
+        let mut ui = Self {
+            file,
+            url: address,
+            token,
+            user: None,
+            hosts: vec![],
+            codes: vec![],
+            requests: vec![],
+            error: String::new(),
+            join: None,
+            join_state: String::new(),
+            join_save: false,
+            join_seq: 0,
+            epoch: 0,
+            tx,
+            rx,
+            inflight: 0,
+            next_heartbeat: now,
+            next_requests: now,
+            next_refresh: now,
+            next_poll: now,
+            sync_needed: false,
+        };
+        if ui.token.is_some() {
+            ui.job("me", "GET", "/api/v1/auth/me".into(), None, true);
+        }
+        ui
+    }
+    fn save(&self) -> Result<(), String> {
+        let Some(file) = &self.file else {
+            return Err("No se encontró LOCALAPPDATA.".into());
+        };
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let protected_token = self
+            .token
+            .as_ref()
+            .map(|s| protect(s.as_bytes(), true).map(|b| hex(&b)))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let saved = Saved {
+            url: self.url.clone(),
+            protected_token,
+        };
+        let tmp = file.with_extension("tmp");
+        fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(&saved).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        fs::rename(tmp, file).map_err(|e| e.to_string())
+    }
+    fn job(
+        &mut self,
+        tag: &'static str,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+        authenticated: bool,
+    ) {
+        let token = if authenticated {
+            self.token.clone()
+        } else {
+            None
+        };
+        if self
+            .tx
+            .send(Job {
+                epoch: self.epoch,
+                join_seq: self.join_seq,
+                tag,
+                url: self.url.clone(),
+                token,
+                method,
+                path,
+                body,
+            })
+            .is_ok()
+        {
+            self.inflight += 1;
+        }
+    }
+    pub fn state(&self) -> Value {
+        let hosts:Vec<_>=self.hosts.iter().map(|h|json!({"host_id":h["host_id"],"display_name":h["display_name"],"online":h["online"],"fps":h["profile"]["fps"],"bitrate":h["profile"]["bitrate"]})).collect();
+        json!({"url":self.url,"user":self.user,"has_session":self.token.is_some(),"hosts":hosts,"codes":self.codes,"requests":self.requests,"error":self.error,"join_status":self.join_state,"join_host":self.join.as_ref().and_then(|v|v["host_name"].as_str()),"busy":self.inflight!=0})
+    }
+    pub fn profile(&self, index: usize) -> Result<ConnectionProfile, String> {
+        let item = self.hosts.get(index).ok_or("Host cloud no disponible.")?;
+        serde_json::from_value::<ConnectionProfile>(item["profile"].clone())
+            .map_err(|e| e.to_string())?
+            .validated()
+    }
+    fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.token = None;
+        self.user = None;
+        self.hosts.clear();
+        self.codes.clear();
+        self.requests.clear();
+        self.join = None;
+        self.join_state.clear();
+        self.join_seq += 1;
+    }
+    fn protected_action(&self) -> Result<(), String> {
+        if self.user.is_none() || self.token.is_none() {
+            Err("Inicia sesión en VikingoCloud.".into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn action(
+        &mut self,
+        action: &str,
+        data: &Value,
+        host_id: Option<&str>,
+    ) -> Result<(), String> {
+        let get = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("");
+        self.error.clear();
+        match action {
+            "cloud_url" => {
+                let next = url(get("url"))?;
+                if next != self.url {
+                    if self.token.is_some() {
+                        return Err("Cierra sesión antes de cambiar el servidor cloud.".into());
+                    }
+                    self.reset();
+                    self.url = next;
+                    self.save()?;
+                }
+            }
+            "cloud_login" | "cloud_register" => {
+                if self.token.is_some() {
+                    return Err("Ya hay una sesión cloud.".into());
+                }
+                if self.inflight != 0 {
+                    return Err("Espera a que finalice la solicitud anterior.".into());
+                }
+                let path = if action == "cloud_login" {
+                    "login"
+                } else {
+                    "register"
+                };
+                self.job("auth","POST",format!("/api/v1/auth/{path}"),Some(json!({"email":get("email"),"password":get("password"),"display_name":get("display_name"),"device_name":if host_id.is_some(){"Host"}else{"Cliente"}})),false);
+            }
+            "cloud_logout" => {
+                if self.token.is_some() {
+                    self.job(
+                        "logout",
+                        "POST",
+                        "/api/v1/auth/logout".into(),
+                        Some(json!({})),
+                        true,
+                    )
+                } else {
+                    self.reset();
+                    self.save()?;
+                }
+            }
+            "cloud_refresh" => {
+                self.protected_action()?;
+                if let Some(id) = host_id {
+                    self.sync_needed = true;
+                    self.job(
+                        "codes",
+                        "GET",
+                        format!("/api/v1/hosts/{id}/codes"),
+                        None,
+                        true,
+                    )
+                } else {
+                    self.job("hosts", "GET", "/api/v1/hosts".into(), None, true)
+                }
+            }
+            "cloud_code" => {
+                self.protected_action()?;
+                let id = host_id.ok_or("Acción exclusiva del host.")?;
+                self.job("code","POST",format!("/api/v1/hosts/{id}/codes"),Some(json!({"kind":get("kind"),"regenerate":data["regenerate"].as_bool().unwrap_or(false)})),true)
+            }
+            "cloud_revoke" => {
+                self.protected_action()?;
+                let code = get("code");
+                if !self.codes.iter().any(|c| c["code"].as_str() == Some(code)) {
+                    return Err("Código no disponible.".into());
+                }
+                self.job(
+                    "code",
+                    "DELETE",
+                    format!("/api/v1/codes/{code}"),
+                    None,
+                    true,
+                )
+            }
+            "cloud_join" => {
+                if host_id.is_some() {
+                    return Err("Acción exclusiva del cliente.".into());
+                }
+                if matches!(self.join_state.as_str(), "submitting" | "pending") {
+                    return Err("Ya hay una solicitud pendiente.".into());
+                }
+                self.join_seq += 1;
+                self.join = None;
+                self.join_state = "submitting".into();
+                self.join_save = data["save"].as_bool().unwrap_or(false);
+                self.job(
+                    "join",
+                    "POST",
+                    "/api/v1/codes/join".into(),
+                    Some(json!({"code":get("code"),"requester_name":get("requester_name")})),
+                    self.token.is_some(),
+                );
+            }
+            "cloud_cancel" => {
+                self.join_seq += 1;
+                self.join = None;
+                self.join_state.clear();
+            }
+            "cloud_decision" => {
+                self.protected_action()?;
+                let id = get("id");
+                if !self.requests.iter().any(|r| r["id"].as_str() == Some(id)) {
+                    return Err("Solicitud no disponible.".into());
+                }
+                self.job(
+                    "decision",
+                    "POST",
+                    format!("/api/v1/requests/{id}/decision"),
+                    Some(json!({"approved":data["approved"].as_bool().unwrap_or(false)})),
+                    true,
+                )
+            }
+            _ => return Err("Acción cloud desconocida.".into()),
+        }
+        Ok(())
+    }
+    // Called from the launcher timer, all actual HTTP runs on the worker.
+    pub fn tick(
+        &mut self,
+        host: Option<&ConnectionProfile>,
+        online: bool,
+    ) -> (bool, Option<(ConnectionProfile, bool)>) {
+        let mut dirty = false;
+        let mut connect = None;
+        while let Ok(reply) = self.rx.try_recv() {
+            self.inflight = self.inflight.saturating_sub(1);
+            if reply.epoch != self.epoch
+                || (matches!(reply.tag, "join" | "poll") && reply.join_seq != self.join_seq)
+            {
+                continue;
+            }
+            dirty = true;
+            match reply.result {
+                Ok(value) => {
+                    self.error.clear();
+                    match reply.tag {
+                        "auth" => {
+                            self.token = value["token"].as_str().map(str::to_owned);
+                            self.user = Some(value["user"].clone());
+                            if let Err(error) = self.save() {
+                                self.error = error;
+                            }
+                            self.sync_needed = host.is_some();
+                            self.next_refresh = Instant::now();
+                        }
+                        "me" => {
+                            self.user = Some(value["user"].clone());
+                            self.sync_needed = host.is_some();
+                            self.next_refresh = Instant::now();
+                        }
+                        "logout" => {
+                            self.reset();
+                            if let Err(e) = self.save() {
+                                self.error = e;
+                            }
+                        }
+                        "hosts" => {
+                            self.hosts = value["hosts"].as_array().cloned().unwrap_or_default()
+                        }
+                        "publish" => {
+                            self.next_refresh = Instant::now();
+                            self.next_heartbeat = Instant::now() + Duration::from_secs(10);
+                        }
+                        "codes" => {
+                            self.codes = value["codes"].as_array().cloned().unwrap_or_default()
+                        }
+                        "code" => {
+                            self.next_refresh = Instant::now();
+                        }
+                        "requests" => {
+                            self.requests =
+                                value["requests"].as_array().cloned().unwrap_or_default()
+                        }
+                        "decision" => {
+                            self.requests.clear();
+                            self.next_requests = Instant::now();
+                            self.next_refresh = Instant::now();
+                        }
+                        "join" => {
+                            self.join = Some(value);
+                            self.join_state = "pending".into();
+                            self.next_poll = Instant::now();
+                        }
+                        "poll" => {
+                            let status = value["status"].as_str().unwrap_or("expired");
+                            self.join_state = status.into();
+                            if status == "approved" {
+                                match serde_json::from_value::<ConnectionProfile>(
+                                    value["profile"].clone(),
+                                )
+                                .map_err(|e| e.to_string())
+                                .and_then(|p| p.validated())
+                                {
+                                    Ok(p) => connect = Some((p, self.join_save)),
+                                    Err(e) => self.error = e,
+                                }
+                                self.join = None;
+                            } else if status != "pending" {
+                                self.join = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Err(e) => {
+                    if reply.tag == "logout"
+                        || e.status == 401
+                            && self.token.is_some()
+                            && !matches!(reply.tag, "auth" | "poll")
+                    {
+                        self.reset();
+                        let _ = self.save();
+                    }
+                    if reply.tag == "publish" || reply.tag == "heartbeat" && e.status == 404 {
+                        self.sync_needed = true;
+                        self.next_refresh = Instant::now() + Duration::from_secs(5);
+                    }
+                    if reply.tag == "join" || reply.tag == "poll" {
+                        self.join_state = "error".into();
+                        self.join = None;
+                    }
+                    self.error = e.message;
+                }
+            }
+        }
+        if !online && host.is_some() && !self.requests.is_empty() {
+            self.requests.clear();
+            dirty = true;
+        }
+        if self.inflight == 0 {
+            let now = Instant::now();
+            if self.user.is_some() {
+                if let Some(profile) = host {
+                    if self.sync_needed && now >= self.next_refresh {
+                        self.sync_needed = false;
+                        self.job(
+                            "publish",
+                            "PUT",
+                            "/api/v1/hosts".into(),
+                            Some(json!(profile)),
+                            true,
+                        );
+                    } else if online && now >= self.next_heartbeat {
+                        self.next_heartbeat = now + Duration::from_secs(10);
+                        self.job(
+                            "heartbeat",
+                            "POST",
+                            format!("/api/v1/hosts/{}/heartbeat", profile.host_id),
+                            Some(json!({})),
+                            true,
+                        );
+                    } else if online && now >= self.next_requests {
+                        self.next_requests = now + Duration::from_millis(1500);
+                        self.job(
+                            "requests",
+                            "GET",
+                            format!("/api/v1/hosts/{}/requests", profile.host_id),
+                            None,
+                            true,
+                        );
+                    } else if now >= self.next_refresh {
+                        self.next_refresh = now + Duration::from_secs(10);
+                        self.job(
+                            "codes",
+                            "GET",
+                            format!("/api/v1/hosts/{}/codes", profile.host_id),
+                            None,
+                            true,
+                        );
+                    }
+                } else if now >= self.next_refresh {
+                    self.next_refresh = now + Duration::from_secs(12);
+                    self.job("hosts", "GET", "/api/v1/hosts".into(), None, true);
+                }
+            }
+            if self.inflight == 0 && now >= self.next_poll {
+                if let Some(join) = &self.join {
+                    let path = format!(
+                        "/api/v1/requests/{}?poll_secret={}",
+                        join["request_id"].as_str().unwrap_or(""),
+                        join["poll_secret"].as_str().unwrap_or("")
+                    );
+                    self.next_poll = now + Duration::from_millis(800);
+                    self.job("poll", "GET", path, None, false);
+                }
+            }
+        }
+        (dirty, connect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cloud_url_allows_tls_and_only_loopback_http() {
+        assert_eq!(
+            url("http://127.0.0.1:38820").unwrap(),
+            "http://127.0.0.1:38820"
+        );
+        assert_eq!(
+            url(" https://stream.vikingonet.com/ ").unwrap(),
+            DEFAULT_URL
+        );
+        assert!(url("http://stream.vikingonet.com").is_err());
+        assert!(url("https://user:password@stream.vikingonet.com").is_err());
+    }
+    #[test]
+    fn session_dpapi_roundtrip() {
+        let plain = b"test bearer token";
+        let encrypted = protect(plain, true).unwrap();
+        assert_ne!(encrypted, plain);
+        assert_eq!(protect(&encrypted, false).unwrap(), plain);
+    }
+}

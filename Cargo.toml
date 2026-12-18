@@ -5,6 +5,7 @@ members = [
     "crates/vikingo-host",
     "crates/vikingo-client",
     "crates/vikingo-rendezvous",
+    "crates/vikingo-cloud",
 ]
 
 [workspace.package]

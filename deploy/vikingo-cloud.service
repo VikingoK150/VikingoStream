@@ -1,0 +1,27 @@
+[Unit]
+Description=VikingoCloud account and sharing API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=vikingo-cloud
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/vikingo-rendezvous.env
+ExecStart=/usr/local/bin/vikingo-cloud --bind 127.0.0.1:38820 --db /var/lib/vikingo-cloud/vikingo-cloud.db
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

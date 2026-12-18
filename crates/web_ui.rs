@@ -1,3 +1,5 @@
+#[path = "cloud_ui.rs"]
+mod cloud_ui;
 use crate::ui_common::{folder, local_ips, Session};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -317,6 +319,8 @@ struct Request {
     encoder: String,
     #[serde(default)]
     mic_output: String,
+    #[serde(default)]
+    cloud: Value,
 }
 #[derive(Debug, PartialEq, Eq)]
 struct HostStatus {
@@ -416,11 +420,12 @@ struct Launcher {
     status: String,
     logs: String,
     generated_link: String,
+    cloud: cloud_ui::CloudUi,
 }
 impl Launcher {
     fn state(&self) -> Value {
         let common = json!({"role":if self.host.is_some(){"host"}else{"client"},"monitors":self.monitors,"microphones":self.microphones,"ips":self.ips,
-            "running":self.running.is_some(),"status":self.status,"tone":self.tone,"vigem":self.vigem_ready,"logs":self.logs});
+            "running":self.running.is_some(),"status":self.status,"tone":self.tone,"vigem":self.vigem_ready,"logs":self.logs,"cloud":self.cloud.state()});
         let mut data = common;
         if let Some(host) = &self.host {
             data["profile"] = json!(host.profile);
@@ -465,6 +470,7 @@ impl Launcher {
         };
         config.save(&self.dir).map_err(|e| e.to_string())?;
         self.host = Some(config);
+        self.cloud.sync_needed = true;
         Ok(())
     }
     fn save_client(&mut self, p: ConnectionProfile) -> Result<(), String> {
@@ -486,6 +492,37 @@ impl Launcher {
             .map(|h| h.profile.clone())
             .ok_or("Perfil del host no disponible.".into())
     }
+    fn emit_cloud(&self, view: &WebView) {
+        emit(view, json!({"kind":"cloud","data":self.cloud.state()}));
+    }
+    fn connect_cloud(
+        &mut self,
+        profile: ConnectionProfile,
+        save: bool,
+        view: &WebView,
+        window: &tao::window::Window,
+    ) -> Result<(), String> {
+        if self.host.is_some() || self.running.is_some() {
+            return Err("Ya hay una sesión activa.".into());
+        }
+        let profile = profile.validated()?;
+        if save {
+            self.profiles
+                .as_mut()
+                .ok_or("No hay perfiles.")?
+                .add(profile.clone(), &self.dir)
+                .map_err(|e| e.to_string())?;
+            self.emit_state(view, "state");
+        }
+        self.running = Some(Session::spawn(&args_for(&profile, None)).map_err(|e| e.to_string())?);
+        self.status = "INICIANDO".into();
+        self.tone = "idle";
+        self.logs.clear();
+        notify(view, "error", "");
+        self.emit_status(view);
+        window.set_visible(false);
+        Ok(())
+    }
     fn request(
         &mut self,
         request: Request,
@@ -495,6 +532,22 @@ impl Launcher {
     ) -> Result<(), String> {
         match request.action.as_str() {
             "ready" => self.emit_state(view, "state"),
+            "cloud_connect" => {
+                let profile = self.cloud.profile(request.index)?;
+                self.connect_cloud(profile, false, view, window)?;
+            }
+            "cloud_copy" => {
+                let code = request.cloud["code"].as_str().ok_or("Código inválido.")?;
+                if !crate::clipboard::copy_text(owner, code) {
+                    return Err("No se pudo copiar el código.".into());
+                }
+                notify(view, "notice", "¡Código copiado!");
+            }
+            action if action.starts_with("cloud_") => {
+                let host_id = self.host.as_ref().map(|host| host.profile.host_id.as_str());
+                self.cloud.action(action, &request.cloud, host_id)?;
+                self.emit_cloud(view);
+            }
             "save" => {
                 if self.running.is_some() {
                     return Err("Detén la sesión antes de modificar la configuración.".into());
@@ -630,6 +683,9 @@ impl Launcher {
                     args_for(&list.profiles[list.selected], None)
                 };
                 self.running = Some(Session::spawn(&args).map_err(|e| e.to_string())?);
+                if self.host.is_some() {
+                    self.cloud.sync_needed = true;
+                }
                 self.status = "INICIANDO".into();
                 self.tone = "idle";
                 if self.last_vps_error.take().is_some() {
@@ -747,10 +803,25 @@ impl Launcher {
         if dirty {
             self.emit_status(view);
         }
+        let online = self.running.is_some()
+            && self.host.is_some()
+            && self.status != "INICIANDO"
+            && self.status != "DETENIENDO";
+        let (cloud_dirty, connect) = self
+            .cloud
+            .tick(self.host.as_ref().map(|h| &h.profile), online);
+        if cloud_dirty {
+            self.emit_cloud(view);
+        }
+        if let Some((profile, save)) = connect {
+            if let Err(e) = self.connect_cloud(profile, save, view, window) {
+                notify(view, "error", &e);
+            }
+        }
     }
 }
 pub fn runtime_error(error: &dyn std::fmt::Display) {
-    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.1.\n\n{error}\n\nSe abrirá el launcher clásico."));
+    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.2.\n\n{error}\n\nSe abrirá el launcher clásico."));
     unsafe {
         let _ = MessageBoxW(
             None,
@@ -816,13 +887,14 @@ pub fn run(
         },
         logs: String::new(),
         generated_link: String::new(),
+        cloud: cloud_ui::CloudUi::new(host),
     };
     let mut events = EventLoopBuilder::<String>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title(if host {
-            "VikingoStream Host v2.1"
+            "VikingoStream Host v2.2"
         } else {
-            "VikingoStream v2.1"
+            "VikingoStream v2.2"
         })
         .with_inner_size(LogicalSize::new(800., 720.))
         .with_min_inner_size(LogicalSize::new(520., 480.))
