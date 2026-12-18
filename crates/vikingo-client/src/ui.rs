@@ -5,68 +5,71 @@ use vikingo_proto::settings::Ini;
 pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let path = folder()?.join("vikingo-client.ini");
     let mut ini = Ini::load(&path)?;
-    let window = Window::new("VikingoStream", 680, 745)?;
-    window.card("Conexion y Calidad", 20, 96, 640, 236);
-    window.card("Experiencia y Perifericos", 20, 346, 640, 292);
+    let window = Window::new("VikingoStream", 680, 853)?;
+    window.card("Conexion y Calidad", 20, 96, 640, 344);
+    window.card("Experiencia y Perifericos", 20, 454, 640, 292);
     let host = window.field("IP del Host", ini.get("host", "192.168.0.150"), 135)?;
     let port = window.field("Puerto", ini.get("port", "38800"), 171)?;
     let token = window.field("Token LAN", ini.get("token", "vikingo-lan"), 207)?;
     let fps = window.field("FPS", ini.get("fps", "60"), 243)?;
     let bitrate = window.field("Bitrate Mbps", ini.get("bitrate", "35"), 279)?;
+    let vps = window.field("Servidor VPS (opcional)", ini.get("vps", ""), 315)?;
+    let host_id = window.field("ID del Host", ini.get("host_id", ""), 351)?;
+    let vps_secret = window.field("Secreto VPS", ini.get("vps_secret", ""), 387)?;
     let vsync = window.checkbox(
         "VSync (sin tirones)",
         ini.get("vsync", "true") == "true",
         44,
-        384,
+        492,
     )?;
-    let audio = window.checkbox("Audio", ini.get("audio", "true") == "true", 340, 384)?;
+    let audio = window.checkbox("Audio", ini.get("audio", "true") == "true", 340, 492)?;
     let input = window.checkbox(
         "Teclado y Mouse",
         ini.get("input", "true") == "true",
         44,
-        417,
+        525,
     )?;
     let pad = window.checkbox(
         "Mando Bluetooth/USB",
         ini.get("gamepad", "true") == "true",
         340,
-        417,
+        525,
     )?;
     let clipboard = window.checkbox(
         "Portapapeles",
         ini.get("clipboard", "true") == "true",
         44,
-        450,
+        558,
     )?;
     let immersion = window.checkbox(
         "Modo Inmersion",
         ini.get("immersion", "false") == "true",
         340,
-        450,
+        558,
     )?;
     let mic = window.checkbox(
         "Microfono remoto",
         ini.get("mic", "false") == "true",
         44,
-        483,
+        591,
     )?;
     let adaptive = window.checkbox(
         "Bitrate adaptativo",
         ini.get("adaptive", "false") == "true",
         340,
-        483,
+        591,
     )?;
-    let minimum = window.field("Bitrate minimo (Mbps)", ini.get("min_bitrate", "20"), 523)?;
+    let minimum = window.field("Bitrate minimo (Mbps)", ini.get("min_bitrate", "20"), 631)?;
     let mut microphones = vec!["Predeterminado".into()];
     microphones.extend(crate::mic::endpoint_names(true));
     let mic_index = microphones
         .iter()
         .position(|name| name == ini.get("mic_device", ""))
         .unwrap_or(0);
-    let mic_device = window.combo("Microfono", &microphones, mic_index, 559)?;
-    window.button("Conectar", 1, 20, 652, 450)?;
-    window.button("Ver atajos", 2, 486, 652, 174)?;
-    window.label("Shift+F1: ayuda rápida durante la sesión", 24, 711, 632, 26)?;
+    let mic_device = window.combo("Microfono", &microphones, mic_index, 667)?;
+    window.button("Conectar", 1, 20, 760, 450)?;
+    window.button("Ver atajos", 2, 486, 760, 174)?;
+    window.label("Shift+F1: ayuda rápida durante la sesión", 24, 819, 632, 26)?;
     window.show(true);
     let mut running: Option<Session> = None;
     loop {
@@ -80,7 +83,11 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     let token_value = text(token);
                     let fps_value = text(fps);
                     let bitrate_value = text(bitrate);
-                    if host_value.parse::<Ipv4Addr>().is_err()
+                    let vps_value = text(vps);
+                    let id_value = text(host_id);
+                    let secret_value = text(vps_secret);
+                    if (!vps_value.is_empty() && id_value.is_empty())
+                        || (vps_value.is_empty() && host_value.parse::<Ipv4Addr>().is_err())
                         || port_value.parse::<u16>().ok().filter(|p| *p > 0).is_none()
                         || token_value.is_empty()
                         || fps_value.parse::<u8>().ok().filter(|p| *p > 0).is_none()
@@ -94,6 +101,9 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     for (key, value) in [
+                        ("vps", vps_value.as_str()),
+                        ("host_id", id_value.as_str()),
+                        ("vps_secret", secret_value.as_str()),
                         ("host", host_value.as_str()),
                         ("port", port_value.as_str()),
                         ("token", token_value.as_str()),
@@ -155,6 +165,16 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         "--bitrate".into(),
                         bitrate_value,
                     ];
+                    if !vps_value.is_empty() {
+                        args.extend([
+                            "--vps".into(),
+                            vps_value,
+                            "--host-id".into(),
+                            id_value,
+                            "--vps-secret".into(),
+                            secret_value,
+                        ]);
+                    }
                     for (flag, control) in [
                         ("--no-vsync", vsync),
                         ("--no-audio", audio),

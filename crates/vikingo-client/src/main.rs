@@ -308,6 +308,21 @@ fn run_session(
         Arc, Condvar, Mutex,
     };
     use vikingo_proto::video::FrameReassembler;
+    let remote = vikingo_proto::remote::Config::from_args()?
+        .map(|config| vikingo_proto::remote::connect(&config, token, &ui_common::local_ips()))
+        .transpose()?;
+    let host = remote
+        .as_ref()
+        .map(|bridge| bridge.address.to_string())
+        .unwrap_or_else(|| host.to_string());
+    let transport = remote
+        .as_ref()
+        .map(|bridge| bridge.transport)
+        .unwrap_or("LAN");
+    println!(
+        "[client-video] transport={transport} e2e={}",
+        remote.is_some()
+    );
     let address = host
         .to_socket_addrs()?
         .next()
@@ -449,7 +464,7 @@ fn run_session(
     });
     *connected_once = true;
     if let Some(r) = renderer.as_mut() {
-        r.connected();
+        r.connected(transport, remote.is_some());
     }
     let q = queue.clone();
     let done = stop.clone();
@@ -673,7 +688,7 @@ fn run_session(
                 let line = format!("[client-video] decoder_mode={} vsync={} res={}x{} fps={:.2} mbps={:.2} rtt_ms={:.2} dec_ms={:.2} ren_ms={:.2} q={} drop={} loss_pct={:.2}% aud_buf_ms={:.2} aud_underruns={} audio={}", decoder.mode(),vsync,res.0,res.1,count as f64/elapsed,(s.bytes-prev_bytes) as f64*8.0/elapsed/1e6,s.rtt,dec/count.max(1) as f64,ren/rendered.max(1) as f64,s.frames.len(),s.dropped,loss,aud_buf,aud_underruns,aud_active);
                 if title_tick.elapsed() >= Duration::from_millis(500) {
                     if let Some(r) = renderer.as_mut() {
-                        r.set_title(&line);
+                        r.set_title(&format!("[{transport}] {line}"));
                         r.set_hud(&format!("FPS {:.1}    Mbps {:.1}    RTT {:.1} ms    dec {:.1} ms    loss {:.2}%",count as f64/elapsed,(s.bytes-prev_bytes) as f64*8.0/elapsed/1e6,s.rtt,dec/count.max(1) as f64,loss));
                     }
                     title_tick = Instant::now();

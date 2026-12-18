@@ -933,3 +933,52 @@ impl Session {
         }
     }
 }
+
+pub(crate) fn local_ips() -> Vec<std::net::Ipv4Addr> {
+    use std::net::Ipv4Addr;
+    use windows::Win32::{
+        NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
+        Networking::WinSock::{AF_INET, SOCKADDR_IN},
+    };
+    unsafe {
+        let mut size = 0u32;
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let _ = GetAdaptersAddresses(AF_INET.0 as u32, flags, None, None, &mut size);
+        if size == 0 {
+            return Vec::new();
+        }
+        let mut storage = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+        let mut adapter = storage.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        if GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(adapter), &mut size) != 0 {
+            return Vec::new();
+        }
+        let mut result = Vec::new();
+        while !adapter.is_null() {
+            let a = &*adapter;
+            if a.OperStatus == IfOperStatusUp {
+                let mut address = a.FirstUnicastAddress;
+                while !address.is_null() {
+                    let unicast = &*address;
+                    let raw = unicast.Address.lpSockaddr;
+                    if !raw.is_null() && (*raw).sa_family == AF_INET {
+                        let ip = Ipv4Addr::from(
+                            (*raw.cast::<SOCKADDR_IN>())
+                                .sin_addr
+                                .S_un
+                                .S_addr
+                                .to_ne_bytes(),
+                        );
+                        if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() {
+                            result.push(ip);
+                        }
+                    }
+                    address = unicast.Next;
+                }
+            }
+            adapter = a.Next;
+        }
+        result.sort_by_key(|ip| (!ip.is_private(), ip.octets()));
+        result.dedup();
+        result
+    }
+}

@@ -1,0 +1,25 @@
+[Unit]
+Description=VikingoStream rendezvous
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/vikingo-rendezvous.env
+ExecStart=/usr/local/bin/vikingo-rendezvous --bind 0.0.0.0:38810 --secret ${VPS_SECRET}
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

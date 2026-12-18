@@ -220,3 +220,16 @@ Para comprobar audio sin realimentación, usa dos equipos o endpoints distintos.
 - La forma del cursor del host se sincroniza con el cliente durante la sesión de video, excepto el modo relativo.
 - Avisos temporales, ayuda flotante Shift+F1 y HUD rediseñado Shift+F4 con estados de VSync, Inmersión, Mouse Gamer y mando.
 - El modo CLI, la codificación nativa y las funciones de la v1.1 siguen disponibles.
+## Conexión remota mediante VPS (E2E)
+
+El modo LAN directo por IP sigue disponible. Para usar el encuentro VPS, rellena **Servidor VPS**, **ID del Host** y **Secreto VPS** en ambos launchers. Usa también el mismo token de sesión fuerte y distinto del secreto VPS.
+
+- Host: `--vps 203.0.113.10:38810 --host-id pc --vps-secret SECRETO`
+- Cliente: `--vps 203.0.113.10:38810 --host-id pc --vps-secret SECRETO --transport auto`
+- `--transport lan|p2p|relay` permite forzar una ruta E2E para diagnóstico.
+- Auto intenta LAN, luego P2P directo y finalmente relay UDP. El título, el aviso de conexión y la telemetría identifican la ruta activa.
+- El protocolo de sesión usa X25519 efímero, HKDF-SHA256 y ChaCha20-Poly1305. El secreto VPS se entrega al servidor para registro; el token de sesión se utiliza para autenticar las claves de los extremos.
+- El relay reenvía datagramas cifrados sobre UDP 38810. Los canales internos del host/cliente conservan los pipelines nativos.
+- La conexión directa clásica mantiene su protocolo TCP/UDP original. Para cifrado usa el modo VPS, incluso cuando selecciona LAN.
+
+El servidor multiplataforma se compila con `cargo build --release -p vikingo-rendezvous`. Consulta [deploy/VPS_DEPLOY.md](deploy/VPS_DEPLOY.md) para instalarlo en Ubuntu 24.04. No publiques los archivos INI con los secretos.

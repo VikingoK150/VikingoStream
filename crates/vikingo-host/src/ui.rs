@@ -1,19 +1,15 @@
 use crate::ui_common::*;
-use std::{net::Ipv4Addr, thread, time::Duration};
+use std::{thread, time::Duration};
 use vikingo_proto::settings::Ini;
-use windows::Win32::{
-    NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
-    Networking::WinSock::{AF_INET, SOCKADDR_IN},
-    UI::Input::KeyboardAndMouse::EnableWindow,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 
 pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = folder()?;
     let path = dir.join("vikingo-host.ini");
     let mut ini = Ini::load(&path)?;
-    let window = Window::new("VikingoStream Host", 680, 790)?;
-    window.card("Red y Video", 20, 96, 640, 267);
-    window.card("Audio y Control", 20, 377, 640, 205);
+    let window = Window::new("VikingoStream Host", 680, 898)?;
+    window.card("Red y Video", 20, 96, 640, 375);
+    window.card("Audio y Control", 20, 485, 640, 205);
     let ips = local_ips();
     let ip_display = match ips.split_first() {
         Some((primary, others)) if !others.is_empty() => format!(
@@ -48,24 +44,27 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ini.get("monitor", "0").parse().unwrap_or(0),
         282,
     )?;
-    let audio = window.checkbox("Audio", ini.get("audio", "true") == "true", 44, 415)?;
+    let vps = window.field("Servidor VPS (opcional)", ini.get("vps", ""), 318)?;
+    let host_id = window.field("ID del Host", ini.get("host_id", ""), 354)?;
+    let vps_secret = window.field("Secreto VPS", ini.get("vps_secret", ""), 390)?;
+    let audio = window.checkbox("Audio", ini.get("audio", "true") == "true", 44, 523)?;
     let input = window.checkbox(
         "Teclado y Mouse",
         ini.get("input", "true") == "true",
         340,
-        415,
+        523,
     )?;
     let pad = window.checkbox(
         "Mando Xbox 360",
         ini.get("gamepad", "true") == "true",
         44,
-        450,
+        558,
     )?;
     let clipboard = window.checkbox(
         "Portapapeles",
         ini.get("clipboard", "true") == "true",
         340,
-        450,
+        558,
     )?;
     let mut mic_outputs = vec!["Desactivado".into()];
     mic_outputs.extend(crate::mic::endpoint_names(false));
@@ -73,11 +72,11 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .iter()
         .position(|name| name == ini.get("mic_output", ""))
         .unwrap_or(0);
-    let mic_output = window.combo("Salida Microfono", &mic_outputs, mic_index, 487)?;
-    let vigem = window.label("", 44, 533, 300, 28)?;
-    let install = window.button("Instalar ViGEmBus", 2, 405, 525, 215)?;
-    let start = window.button("Iniciar Host", 1, 20, 598, 640)?;
-    let status = window.status(654, 120)?;
+    let mic_output = window.combo("Salida Microfono", &mic_outputs, mic_index, 595)?;
+    let vigem = window.label("", 44, 641, 300, 28)?;
+    let install = window.button("Instalar ViGEmBus", 2, 405, 633, 215)?;
+    let start = window.button("Iniciar Host", 1, 20, 706, 640)?;
+    let status = window.status(762, 120)?;
     let mut running: Option<Session> = None;
     let mut closing = false;
     let mut last_check = std::time::Instant::now() - Duration::from_secs(2);
@@ -136,7 +135,17 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                             .alert("Puerto, token o encoder no válidos (auto / native / ffmpeg).");
                         continue;
                     }
+                    let vps_value = text(vps);
+                    let id_value = text(host_id);
+                    let secret_value = text(vps_secret);
+                    if !vps_value.is_empty() && id_value.is_empty() {
+                        window.alert("Introduce el ID del Host para usar VPS.");
+                        continue;
+                    }
                     for (key, value) in [
+                        ("vps", vps_value.as_str()),
+                        ("host_id", id_value.as_str()),
+                        ("vps_secret", secret_value.as_str()),
                         ("port", port_text.as_str()),
                         ("token", token_text.as_str()),
                         ("encoder", encoder_text.as_str()),
@@ -170,6 +179,16 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         encoder_text,
                         "--ui-stop-stdin".into(),
                     ];
+                    if !vps_value.is_empty() {
+                        args.extend([
+                            "--vps".into(),
+                            vps_value,
+                            "--host-id".into(),
+                            id_value,
+                            "--vps-secret".into(),
+                            secret_value,
+                        ]);
+                    }
                     for (flag, control) in [
                         ("--no-audio", audio),
                         ("--no-input", input),
@@ -265,49 +284,5 @@ fn install_vigem(window: &Window, dir: &std::path::Path) {
                 result.0 as usize
             ));
         }
-    }
-}
-
-fn local_ips() -> Vec<Ipv4Addr> {
-    unsafe {
-        let mut size = 0u32;
-        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-        let _ = GetAdaptersAddresses(AF_INET.0 as u32, flags, None, None, &mut size);
-        if size == 0 {
-            return Vec::new();
-        }
-        let mut storage = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
-        let mut adapter = storage.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        if GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(adapter), &mut size) != 0 {
-            return Vec::new();
-        }
-        let mut result = Vec::new();
-        while !adapter.is_null() {
-            let a = &*adapter;
-            if a.OperStatus == IfOperStatusUp {
-                let mut address = a.FirstUnicastAddress;
-                while !address.is_null() {
-                    let unicast = &*address;
-                    let raw = unicast.Address.lpSockaddr;
-                    if !raw.is_null() && (*raw).sa_family == AF_INET {
-                        let ip = Ipv4Addr::from(
-                            (*raw.cast::<SOCKADDR_IN>())
-                                .sin_addr
-                                .S_un
-                                .S_addr
-                                .to_ne_bytes(),
-                        );
-                        if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() {
-                            result.push(ip);
-                        }
-                    }
-                    address = unicast.Next;
-                }
-            }
-            adapter = a.Next;
-        }
-        result.sort_by_key(|ip| (!ip.is_private(), ip.octets()));
-        result.dedup();
-        result
     }
 }

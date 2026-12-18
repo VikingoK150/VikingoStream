@@ -237,6 +237,7 @@ pub struct Overlays {
     pub help_visible: bool,
     pub hud_visible: bool,
     metrics: String,
+    transport: String,
 }
 impl Overlays {
     pub fn new(owner: HWND) -> Result<Self> {
@@ -257,12 +258,16 @@ impl Overlays {
                 help_visible: false,
                 hud_visible: false,
                 metrics: "Esperando datos...".into(),
+                transport: "LAN".into(),
             })
         }
     }
     pub fn toast(&mut self, text: &str, duration: Duration) {
         self.toast.text(text.into());
         self.until = Some(Instant::now() + duration);
+    }
+    pub fn set_transport(&mut self, transport: &str) {
+        self.transport = transport.into();
     }
     pub fn metrics(&mut self, text: &str) {
         if self.metrics != text {
@@ -319,8 +324,9 @@ impl Overlays {
             let hud_h = scale(67);
             if self.hud_visible {
                 self.hud.text(format!(
-                    "{}\n[VSYNC {}]   [INM {}]   [GAME {}]   [PAD {}]",
+                    "{}\n[{}]  [VSYNC {}]  [INM {}]  [GAME {}]  [PAD {}]",
                     self.metrics,
+                    self.transport,
                     on(vsync),
                     on(immersion),
                     on(relative),

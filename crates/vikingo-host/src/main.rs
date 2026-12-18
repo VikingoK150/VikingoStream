@@ -405,6 +405,15 @@ fn main() {
     });
 
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Some(config) = vikingo_proto::remote::Config::from_args().expect("invalid VPS arguments")
+    {
+        let mut backend = tcp.local_addr().expect("local listener address");
+        if backend.ip().is_unspecified() {
+            backend.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        }
+        vikingo_proto::remote::start_host(config, token.clone(), backend, ui_common::local_ips())
+            .expect("failed to start VPS registration");
+    }
     let active_stream = Arc::new(Mutex::new(None::<TcpStream>));
     if std::env::args().any(|arg| arg == "--ui-stop-stdin") {
         let flag = shutdown.clone();

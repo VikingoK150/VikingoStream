@@ -1,0 +1,9 @@
+[package]
+name = "vikingo-rendezvous"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+vikingo-proto = { path = "../vikingo-proto" }
+rand = "0.8"
+socket2 = "0.6.7"

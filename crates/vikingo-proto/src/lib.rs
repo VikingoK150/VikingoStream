@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 pub const FLAG_KEYFRAME: u8 = 0x01;
 
 pub const DEFAULT_PORT: u16 = 38800;
-pub const MAX_UDP_PAYLOAD: usize = 1200;
+pub const MAX_UDP_PAYLOAD: usize = 1140;
 pub const UDP_MAGIC: [u8; 4] = *b"VKU1";
 pub const UDP_HEADER_LEN: usize = 24;
 pub const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
@@ -19,6 +19,9 @@ pub enum UdpKind {
     InputState = 6,
     MicPcm = 7,
     GamepadRumble = 8,
+    ControlReliable = 9,
+    ControlAck = 10,
+    SessionProbe = 11,
 }
 
 impl UdpKind {
@@ -32,6 +35,9 @@ impl UdpKind {
             6 => Some(Self::InputState),
             7 => Some(Self::MicPcm),
             8 => Some(Self::GamepadRumble),
+            9 => Some(Self::ControlReliable),
+            10 => Some(Self::ControlAck),
+            11 => Some(Self::SessionProbe),
             _ => None,
         }
     }
@@ -503,3 +509,8 @@ fn cursor_shape_roundtrip() {
         .write_to(&mut Vec::new())
         .is_err());
 }
+
+pub mod crypto;
+pub mod reliable;
+pub mod remote;
+pub mod rendezvous;

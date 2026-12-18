@@ -464,9 +464,15 @@ impl Renderer {
     fn notify(&mut self, text: &str) {
         self.overlays.toast(text, Duration::from_millis(2200));
     }
-    pub fn connected(&mut self) {
+    pub fn connected(&mut self, transport: &str, e2e: bool) {
+        self.overlays.set_transport(transport);
+        let mode = if e2e {
+            format!("{transport} E2E")
+        } else {
+            transport.to_string()
+        };
         self.overlays.toast(
-            "Conectado · Pulsa Shift+F1 para ver los atajos",
+            &format!("Conectado [{mode}] · Pulsa Shift+F1 para ver los atajos"),
             Duration::from_secs(3),
         );
     }
