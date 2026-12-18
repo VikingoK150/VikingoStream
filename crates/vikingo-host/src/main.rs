@@ -13,6 +13,8 @@ mod ui;
 mod ui_common;
 mod video;
 mod video_native;
+#[path = "../../web_ui.rs"]
+mod web_ui;
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -295,8 +297,17 @@ fn main() {
     ui_common::attach_cli_console();
     let _timer = TimerResolution::new();
     if std::env::args().len() == 1 {
-        if let Err(e) = ui::run() {
-            eprintln!("{e}");
+        if let Err(error) = web_ui::run(
+            true,
+            video_native::monitor_names(),
+            mic::endpoint_names(false),
+            Some(|| vigem_client::Client::connect().is_ok()),
+            None,
+        ) {
+            web_ui::runtime_error(error.as_ref());
+            if let Err(e) = ui::run() {
+                eprintln!("{e}");
+            }
         }
         return;
     }
@@ -306,6 +317,13 @@ fn main() {
         }
         return;
     }
+    let vps_config = match vikingo_proto::remote::Config::from_args() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("[host-vps] {error}");
+            std::process::exit(1);
+        }
+    };
     let (bind, token) = parse_args();
     let tcp = TcpListener::bind(&bind).expect("failed to bind TCP");
     let udp = Arc::new(UdpSocket::bind(&bind).expect("failed to bind UDP"));
@@ -405,14 +423,26 @@ fn main() {
     });
 
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    if let Some(config) = vikingo_proto::remote::Config::from_args().expect("invalid VPS arguments")
-    {
-        let mut backend = tcp.local_addr().expect("local listener address");
+    if let Some(config) = vps_config {
+        let mut backend = match tcp.local_addr() {
+            Ok(addr) => addr,
+            Err(error) => {
+                eprintln!("[host-vps] {error}");
+                return;
+            }
+        };
         if backend.ip().is_unspecified() {
             backend.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
         }
-        vikingo_proto::remote::start_host(config, token.clone(), backend, ui_common::local_ips())
-            .expect("failed to start VPS registration");
+        if let Err(error) = vikingo_proto::remote::start_host(
+            config,
+            token.clone(),
+            backend,
+            ui_common::local_ips(),
+        ) {
+            eprintln!("[host-vps] No se pudo iniciar el registro VPS: {error}");
+            return;
+        }
     }
     let active_stream = Arc::new(Mutex::new(None::<TcpStream>));
     if std::env::args().any(|arg| arg == "--ui-stop-stdin") {

@@ -511,6 +511,7 @@ fn cursor_shape_roundtrip() {
 }
 
 pub mod crypto;
+pub mod profile;
 pub mod reliable;
 pub mod remote;
 pub mod rendezvous;

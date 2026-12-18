@@ -33,12 +33,18 @@ impl Config {
         };
         let id = get("--host-id")
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| error("--host-id required with --vps"))?;
+            .ok_or_else(|| error("Introduce el ID del Host para usar VPS."))?;
+        let vps = crate::profile::normalize_vps_addr(vps).map_err(|message| error(&message))?;
         let vps = vps
-            .to_socket_addrs()?
+            .to_socket_addrs()
+            .map_err(|_| error("No se pudo resolver la dirección VPS."))?
             .find(SocketAddr::is_ipv4)
-            .ok_or_else(|| error("VPS IPv4 address unavailable"))?;
-        let transport = get("--transport").unwrap_or("auto");
+            .ok_or_else(|| error("El VPS no tiene una dirección IPv4 disponible."))?;
+        let transport = if args.iter().any(|arg| arg == "--force-relay") {
+            "relay"
+        } else {
+            get("--transport").unwrap_or("auto")
+        };
         if !matches!(transport, "auto" | "lan" | "p2p" | "relay") {
             return Err(error("invalid --transport"));
         }
@@ -197,7 +203,9 @@ fn recv_match(
             }
         }
     }
-    Err(error("VPS matchmaking timeout"))
+    Err(error(
+        "El VPS no responde. Revisa el puerto UDP 38810 del VPS.",
+    ))
 }
 fn client_handshake(
     s: &UdpSocket,
@@ -208,6 +216,7 @@ fn client_handshake(
     let (relay, public, lan) = matched;
     let mut buffer = [0; 2048];
     s.set_read_timeout(Some(Duration::from_millis(10)))?;
+    let mut verification_failed = false;
     for (mode, addrs, limit) in [
         (1, lan, 300),
         (2, vec![public], 1200),
@@ -281,11 +290,17 @@ fn client_handshake(
                     send_encrypted(s, route, &mut cipher, &probe(2))?;
                     selected = Some((route, cipher));
                     last = Instant::now();
+                } else {
+                    verification_failed = true;
                 }
             }
         }
     }
-    Err(error("E2E handshake failed (token or network)"))
+    Err(error(if verification_failed {
+        "Token E2E no coincide. Comprueba la clave del host y cliente."
+    } else {
+        "Host no responde al handshake E2E; comprueba conectividad y relay."
+    }))
 }
 pub struct Bridge {
     pub address: SocketAddr,
@@ -307,7 +322,8 @@ pub fn connect(config: &Config, token: &str, ips: &[std::net::Ipv4Addr]) -> io::
     let (route, cipher) = client_handshake(&wire, config, token, matched)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
-    let udp = UdpSocket::bind(address)?;
+    let udp = UdpSocket::bind("127.0.0.1:0")?;
+    let udp_port = udp.local_addr()?.port();
     let sock = socket2::SockRef::from(&udp);
     sock.set_recv_buffer_size(4 * 1024 * 1024)?;
     sock.set_send_buffer_size(4 * 1024 * 1024)?;
@@ -336,7 +352,7 @@ pub fn connect(config: &Config, token: &str, ips: &[std::net::Ipv4Addr]) -> io::
             stream,
             udp,
             None,
-            Some(address.port()),
+            Some(udp_port),
             vps,
             &done,
             None,
@@ -382,6 +398,11 @@ fn host_loop(
     register: Vec<u8>,
 ) -> io::Result<()> {
     let mut last = Instant::now() - Duration::from_secs(10);
+    let mut acknowledged = false;
+    let mut awaiting_ack = false;
+    let mut missed_acks: u8 = 0;
+    let mut vps_error_reported = false;
+    let mut last_public_addr: Option<SocketAddr> = None;
     let mut buffer = [0; 2048];
     let mut matched = None;
     let mut pending: Option<(
@@ -393,7 +414,21 @@ fn host_loop(
         Instant,
     )> = None;
     loop {
-        if last.elapsed() >= Duration::from_secs(10) {
+        if last.elapsed()
+            >= if acknowledged {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_secs(3)
+            }
+        {
+            if awaiting_ack {
+                missed_acks = missed_acks.saturating_add(1);
+                if missed_acks >= 2 && !vps_error_reported {
+                    eprintln!("[host-vps] El VPS no responde. Revisa el puerto UDP 38810 del VPS.");
+                    vps_error_reported = true;
+                }
+            }
+            awaiting_ack = true;
             wire.send_to(&register, config.vps)?;
             last = Instant::now()
         }
@@ -407,13 +442,24 @@ fn host_loop(
                     public_addr,
                     reason,
                 }) => {
+                    awaiting_ack = false;
+                    missed_acks = 0;
                     if ok {
-                        println!(
-                            "[host-vps] registered host_id={} public={public_addr}",
-                            config.host_id
-                        )
+                        if !acknowledged
+                            || last_public_addr != Some(public_addr)
+                            || vps_error_reported
+                        {
+                            println!(
+                                "[host-vps] registered host_id={} public={public_addr}",
+                                config.host_id
+                            );
+                        }
+                        acknowledged = true;
+                        vps_error_reported = false;
+                        last_public_addr = Some(public_addr);
                     } else {
-                        eprintln!("[host-vps] {reason}")
+                        vps_error_reported = true;
+                        eprintln!("[host-vps] {reason}");
                     }
                     continue;
                 }
@@ -518,6 +564,8 @@ fn host_loop(
                 pending = None;
                 wire.set_nonblocking(false)?;
                 wire.set_read_timeout(Some(Duration::from_millis(30)))?;
+                awaiting_ack = false;
+                missed_acks = 0;
                 last = Instant::now() - Duration::from_secs(10);
             }
         }

@@ -233,3 +233,20 @@ El modo LAN directo por IP sigue disponible. Para usar el encuentro VPS, rellena
 - La conexión directa clásica mantiene su protocolo TCP/UDP original. Para cifrado usa el modo VPS, incluso cuando selecciona LAN.
 
 El servidor multiplataforma se compila con `cargo build --release -p vikingo-rendezvous`. Consulta [deploy/VPS_DEPLOY.md](deploy/VPS_DEPLOY.md) para instalarlo en Ubuntu 24.04. No publiques los archivos INI con los secretos.
+
+## VikingoStream v2.1 — Launchers y perfiles
+
+Los launchers usan WebView2 nativo de Windows (Runtime del sistema) mediante Rust
+y activos HTML/CSS/JS embebidos. No requieren Node, conexión web ni DLLs
+distribuidas junto a los ejecutables. Si falta el Runtime, el launcher indica
+cómo instalar Microsoft Edge WebView2 y abre el launcher clásico.
+
+- Host: configura el VPS y el ID, inicia el host y comparte un archivo
+  `.vikingo`, un enlace `vikingo://v1/…` o un código QR sin servicios externos.
+- Cliente: importa el archivo o pega el enlace, selecciona una PC y conecta.
+  Los perfiles se guardan localmente en `vikingo-profiles.ini`.
+- La configuración avanzada conserva encoder, monitor y opciones de entrada,
+  audio, micrófono, VSync y bitrate.
+- El puerto VPS por defecto es 38810. Por ejemplo, `--vps 127.0.0.1` es válido.
+- Los perfiles y enlaces contienen el token E2E y el secreto VPS. Compártelos en privado.
+`--force-relay` es un alias de `--transport relay` para las pruebas E2E.

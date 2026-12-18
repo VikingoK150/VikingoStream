@@ -110,7 +110,8 @@ impl Server {
                 vps_secret,
                 lan_addrs,
             } => {
-                let ok = (self.secret.is_empty() || self.secret == vps_secret)
+                let secret_ok = self.secret.is_empty() || self.secret == vps_secret;
+                let ok = secret_ok
                     && !host_id.is_empty()
                     && host_id.len() <= 128
                     && lan_addrs.len() <= 16
@@ -137,7 +138,11 @@ impl Server {
                         reason: if ok {
                             "".into()
                         } else {
-                            "registration rejected".into()
+                            if secret_ok {
+                                "Registro VPS inválido.".into()
+                            } else {
+                                "Secreto VPS incorrecto.".into()
+                            }
                         },
                     },
                 )
@@ -151,7 +156,11 @@ impl Server {
                     send(
                         src,
                         Message::ConnectErr {
-                            reason: "connection rejected".into(),
+                            reason: if !self.secret.is_empty() && self.secret != vps_secret {
+                                "Secreto VPS incorrecto.".into()
+                            } else {
+                                "Solicitud VPS inválida.".into()
+                            },
                         },
                     );
                     return out;
@@ -212,7 +221,7 @@ impl Server {
                     send(
                         src,
                         Message::ConnectErr {
-                            reason: "host not registered".into(),
+                            reason: format!("Host {host_id} no conectado al VPS."),
                         },
                     )
                 }

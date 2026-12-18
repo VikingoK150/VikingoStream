@@ -1,0 +1,18 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>VikingoStream</title><style>{{STYLE}}</style></head>
+<body><main>
+<header><div class="brand"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M7 7l17 31L41 7 29 13l-5 13-5-13z"/><path fill="currentColor" d="M21 40h6l-3 5z"/></svg><div><h1>VikingoStream <span id="roleLabel"></span></h1><p>Streaming de baja latencia <span class="version">v2.1</span></p></div></div><div id="badges" class="badges"></div></header>
+<div id="notice" role="status" hidden></div><div id="error" role="alert" hidden></div>
+<section id="hostView" hidden>
+ <div class="card hero"><div class="card-top"><div><span class="muted">Tu equipo</span><h2 id="hostName">Host</h2><p class="mono lan-primary" id="lanAddress"></p><p class="secondary-ips" id="secondaryIps" hidden></p></div><button id="copyIp" class="secondary">Copiar IP</button></div><button id="startHost" class="primary large">Iniciar Host</button><div class="share"><button id="export">Exportar .vikingo</button><button id="copyLink">Copiar vikingo://</button><button id="qr">Mostrar QR</button></div></div>
+ <details class="card"><summary>Configuración avanzada</summary><div class="fields" id="hostFields"></div><button id="saveHost" class="secondary">Guardar configuración</button></details>
+ <details class="card"><summary>Consola y métricas</summary><pre id="logs">Listo.</pre></details>
+</section>
+<section id="clientView" hidden>
+ <nav class="toolbar"><button id="importFile">Importar .vikingo</button><button id="pasteLink">Pegar vikingo://</button><button id="shortcuts">Atajos</button></nav>
+ <div class="section-title"><h2>PCs guardadas</h2><button id="newPc">+ Nueva PC</button></div><div id="profileList" class="profiles"></div>
+ <div class="card connect"><div><span class="muted">Equipo seleccionado</span><strong id="selectedName"></strong></div><button id="deletePc" class="danger-ghost">Eliminar</button><button id="connect" class="primary">Conectar <span aria-hidden="true">→</span></button></div>
+ <details class="card" id="advanced"><summary>Configuración avanzada</summary><div class="fields" id="clientFields"></div><button id="saveClient" class="secondary">Guardar perfil</button></details>
+</section>
+<footer>VikingoStream · Sesiones directas y remotas</footer></main>
+<dialog id="modal"><div class="modal-content"><div class="card-top"><h2 id="modalTitle"></h2><button id="closeModal" class="secondary">Cerrar</button></div><div id="modalBody"></div></div></dialog>
+<script>{{SCRIPT}}</script></body></html>

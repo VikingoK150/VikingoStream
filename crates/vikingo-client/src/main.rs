@@ -12,6 +12,8 @@ mod overlay;
 mod ui;
 #[path = "../../ui_common.rs"]
 mod ui_common;
+#[path = "../../web_ui.rs"]
+mod web_ui;
 use std::net::{TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 use vikingo_proto::{ControlMsg, UdpHeader, UdpKind, DEFAULT_PORT, UDP_HEADER_LEN};
@@ -196,8 +198,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let args: Vec<String> = std::env::args().collect();
-    if args.len() == 1 {
-        return ui::run().map_err(Into::into);
+    if args.len() == 1
+        || (args.len() == 2 && (args[1].starts_with("vikingo://") || args[1].ends_with(".vikingo")))
+    {
+        if let Err(error) = web_ui::run(
+            false,
+            Vec::new(),
+            mic::endpoint_names(true),
+            None,
+            args.get(1).map(String::as_str),
+        ) {
+            web_ui::runtime_error(error.as_ref());
+            return ui::run().map_err(Into::into);
+        }
+        return Ok(());
     }
     let vsync = !args.iter().any(|arg| arg == "--no-vsync");
     let option = |name: &str| {
