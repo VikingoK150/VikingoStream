@@ -143,6 +143,13 @@ impl App {
             default_secret,
         })
     }
+    fn defaults(&self, mut response: Value) -> Value {
+        if !self.default_vps.is_empty() {
+            response["default_vps"] = json!(self.default_vps);
+            response["default_vps_secret"] = json!(self.default_secret);
+        }
+        response
+    }
     fn rate(&self, ip: IpAddr) -> Result<(), ApiError> {
         let mut map = self.limits.lock().unwrap();
         let time = Instant::now();
@@ -173,7 +180,7 @@ impl App {
         ip: IpAddr,
     ) -> ApiResult {
         if method == Method::GET && path == "/health" {
-            return Ok(json!({"ok":true,"version":"2.2.0"}));
+            return Ok(json!({"ok":true,"version":"2.2.1"}));
         }
         let route = path.strip_prefix("/api/v1/").ok_or_else(missing)?;
         let parts: Vec<_> = route.split('/').collect();
@@ -219,7 +226,7 @@ impl App {
                 let id = tx.last_insert_rowid();
                 let result = session(&tx, id, "registro", t)?;
                 tx.commit()?;
-                Ok(result)
+                Ok(self.defaults(result))
             }
             (&Method::POST, ["auth", "login"]) => {
                 let email = text(&body, "email")?;
@@ -248,7 +255,7 @@ impl App {
                 if device.len() > 128 {
                     return Err(bad("Nombre de dispositivo inválido."));
                 }
-                session(&db, id, device, t)
+                session(&db, id, device, t).map(|value| self.defaults(value))
             }
             (&Method::POST, ["auth", "logout"]) => {
                 let _ = authenticate(&db, bearer, t)?;
@@ -260,10 +267,15 @@ impl App {
             }
             (&Method::GET, ["auth", "me"]) => {
                 let id = authenticate(&db, bearer, t)?;
-                Ok(json!({"user":user(&db,id)?}))
+                Ok(self.defaults(json!({"user":user(&db,id)?})))
             }
             (&Method::PUT, ["hosts"]) => {
                 let id = authenticate(&db, bearer, t)?;
+                let online = body
+                    .get("online")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("Estado online inválido.")))
+                    .transpose()?
+                    .unwrap_or(true);
                 let mut profile: ConnectionProfile =
                     parse(body.get("profile").cloned().unwrap_or(body))?;
                 if !valid_id(&profile.host_id) {
@@ -278,8 +290,8 @@ impl App {
                 profile = profile.validated().map_err(bad)?;
                 let stored =
                     serde_json::to_string(&profile).map_err(|_| bad("Perfil inválido."))?;
-                db.execute("INSERT INTO cloud_hosts(owner_user_id,host_id,display_name,profile_json,last_seen_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(owner_user_id,host_id) DO UPDATE SET display_name=excluded.display_name,profile_json=excluded.profile_json,last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at",params![id,profile.host_id,profile.name,stored,t])?;
-                Ok(json!({"ok":true,"host_id":profile.host_id}))
+                db.execute("INSERT INTO cloud_hosts(owner_user_id,host_id,display_name,profile_json,last_seen_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(owner_user_id,host_id) DO UPDATE SET display_name=excluded.display_name,profile_json=excluded.profile_json,last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at",params![id,profile.host_id,profile.name,stored,if online {t} else {0},t])?;
+                Ok(self.defaults(json!({"ok":true,"host_id":profile.host_id,"vps":profile.vps,"vps_secret":profile.vps_secret})))
             }
             (&Method::POST, ["hosts", host, "heartbeat"]) => {
                 let uid = authenticate(&db, bearer, t)?;
@@ -304,7 +316,7 @@ impl App {
                 let mut hosts = vec![];
                 for row in rows {
                     let (id, name, profile, seen) = row?;
-                    hosts.push(json!({"host_id":id,"display_name":name,"online":seen>=t-30,"profile":parse::<ConnectionProfile>(serde_json::from_str(&profile).map_err(|_|bad("Perfil almacenado inválido."))?)?}));
+                    hosts.push(json!({"host_id":id,"display_name":name,"online":seen>0 && seen>=t-30,"profile":parse::<ConnectionProfile>(serde_json::from_str(&profile).map_err(|_|bad("Perfil almacenado inválido."))?)?}));
                 }
                 Ok(json!({"hosts":hosts}))
             }
@@ -624,6 +636,67 @@ mod tests {
         )
         .unwrap();
         (app, auth["token"].as_str().unwrap().into())
+    }
+    #[test]
+    fn defaults_offline_and_delete() {
+        let (mut app, token) = setup();
+        app.default_vps = "127.0.0.1:38810".into();
+        app.default_secret = "test-secret".into();
+        let login = request(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            json!({"email":"test@example.org","password":"clave-test-123"}),
+        )
+        .unwrap();
+        let profile = ConnectionProfile {
+            host_id: "pc".into(),
+            token: "private-psk".into(),
+            ..Default::default()
+        };
+        let published = request(
+            &app,
+            Method::PUT,
+            "/api/v1/hosts",
+            Some(&token),
+            json!({"profile":profile,"online":false}),
+        )
+        .unwrap();
+        for value in [
+            login,
+            published.clone(),
+            request(
+                &app,
+                Method::GET,
+                "/api/v1/auth/me",
+                Some(&token),
+                json!({}),
+            )
+            .unwrap(),
+        ] {
+            assert_eq!(value["default_vps"], app.default_vps);
+            assert_eq!(value["default_vps_secret"], app.default_secret);
+        }
+        assert_eq!(published["vps"], app.default_vps);
+        assert_eq!(published["vps_secret"], app.default_secret);
+        let hosts = request(&app, Method::GET, "/api/v1/hosts", Some(&token), json!({})).unwrap();
+        assert_eq!(hosts["hosts"][0]["online"], false);
+        assert_eq!(
+            request(
+                &app,
+                Method::DELETE,
+                "/api/v1/hosts/pc",
+                Some(&token),
+                json!({})
+            )
+            .unwrap(),
+            json!({"ok":true})
+        );
+        assert_eq!(
+            request(&app, Method::GET, "/api/v1/hosts", Some(&token), json!({})).unwrap()["hosts"],
+            json!([])
+        );
     }
     #[test]
     fn register_login_hash_and_logout() {

@@ -218,6 +218,17 @@ fn args_for(p: &ConnectionProfile, host: Option<&HostConfig>) -> Vec<String> {
         }
         a
     };
+    args.splice(
+        0..0,
+        [
+            "--role".into(),
+            if host.is_some() {
+                "host".into()
+            } else {
+                "client".into()
+            },
+        ],
+    );
     args.extend(["--token".into(), p.token.clone()]);
     for (flag, enabled) in [
         ("--no-audio", p.audio),
@@ -307,6 +318,7 @@ fn notify(view: &WebView, kind: &str, text: &str) {
 #[derive(Deserialize)]
 struct Request {
     action: String,
+    role: Option<Role>,
     #[serde(default)]
     profile: Option<ConnectionProfile>,
     #[serde(default)]
@@ -403,16 +415,33 @@ mod host_status_tests {
         );
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Role {
+    Welcome,
+    Host,
+    Client,
+}
+fn change_role(current: Role, next: Role, running: bool) -> Result<Role, String> {
+    if current != next && running {
+        Err("Deten la sesion activa antes de cambiar de modo.".into())
+    } else {
+        Ok(next)
+    }
+}
 struct Launcher {
+    role: Role,
+    mic_inputs: Vec<String>,
+    mic_outputs: Vec<String>,
     dir: PathBuf,
     host: Option<HostConfig>,
     profiles: Option<Profiles>,
     monitors: Vec<String>,
-    microphones: Vec<String>,
     ips: Vec<String>,
     vigem: Option<fn() -> bool>,
     running: Option<Session>,
     closing: bool,
+    restart_host: bool,
     last_check: Instant,
     vigem_ready: bool,
     tone: &'static str,
@@ -424,7 +453,7 @@ struct Launcher {
 }
 impl Launcher {
     fn state(&self) -> Value {
-        let common = json!({"role":if self.host.is_some(){"host"}else{"client"},"monitors":self.monitors,"microphones":self.microphones,"ips":self.ips,
+        let common = json!({"role":self.role,"monitors":self.monitors,"microphones":if self.role == Role::Host { &self.mic_outputs } else { &self.mic_inputs },"ips":self.ips,
             "running":self.running.is_some(),"status":self.status,"tone":self.tone,"vigem":self.vigem_ready,"logs":self.logs,"cloud":self.cloud.state()});
         let mut data = common;
         if let Some(host) = &self.host {
@@ -469,6 +498,11 @@ impl Launcher {
             mic_output: request.mic_output.clone(),
         };
         config.save(&self.dir).map_err(|e| e.to_string())?;
+        if let Some(old) = &self.host {
+            if old.profile.host_id != config.profile.host_id {
+                self.cloud.delete_host(&old.profile.host_id);
+            }
+        }
         self.host = Some(config);
         self.cloud.sync_needed = true;
         Ok(())
@@ -502,7 +536,7 @@ impl Launcher {
         view: &WebView,
         window: &tao::window::Window,
     ) -> Result<(), String> {
-        if self.host.is_some() || self.running.is_some() {
+        if self.role != Role::Client || self.running.is_some() {
             return Err("Ya hay una sesión activa.".into());
         }
         let profile = profile.validated()?;
@@ -530,7 +564,61 @@ impl Launcher {
         window: &tao::window::Window,
         owner: HWND,
     ) -> Result<(), String> {
-        match request.action.as_str() {
+        let action = request.action.as_str();
+        if action == "set_role" {
+            let next = change_role(
+                self.role,
+                request.role.ok_or("Modo invalido.")?,
+                self.running.is_some(),
+            )?;
+            if next != self.role {
+                self.role = next;
+                self.status = if next == Role::Host {
+                    "DETENIDO"
+                } else {
+                    "LISTO"
+                }
+                .into();
+                self.tone = "idle";
+                self.logs.clear();
+                self.cloud.switch_role(next == Role::Host);
+                self.emit_state(view, "state");
+            }
+            return Ok(());
+        }
+        let host_only = matches!(
+            action,
+            "generate_key"
+                | "export"
+                | "copy_link"
+                | "qr"
+                | "copy_ip"
+                | "start"
+                | "stop"
+                | "install"
+                | "cloud_code"
+                | "cloud_revoke"
+                | "cloud_decision"
+        );
+        let client_only = matches!(
+            action,
+            "new"
+                | "select"
+                | "delete"
+                | "import_file"
+                | "import_link"
+                | "connect"
+                | "cloud_connect"
+                | "cloud_join"
+                | "cloud_delete_host"
+        );
+        if (host_only && self.role != Role::Host)
+            || (client_only && self.role != Role::Client)
+            || (self.role == Role::Welcome && action != "ready")
+        {
+            return Err("Accion no disponible en este modo.".into());
+        }
+        match action {
             "ready" => self.emit_state(view, "state"),
             "cloud_connect" => {
                 let profile = self.cloud.profile(request.index)?;
@@ -544,7 +632,11 @@ impl Launcher {
                 notify(view, "notice", "¡Código copiado!");
             }
             action if action.starts_with("cloud_") => {
-                let host_id = self.host.as_ref().map(|host| host.profile.host_id.as_str());
+                let host_id = self
+                    .host
+                    .as_ref()
+                    .filter(|_| self.role == Role::Host)
+                    .map(|host| host.profile.host_id.as_str());
                 self.cloud.action(action, &request.cloud, host_id)?;
                 self.emit_cloud(view);
             }
@@ -552,7 +644,7 @@ impl Launcher {
                 if self.running.is_some() {
                     return Err("Detén la sesión antes de modificar la configuración.".into());
                 }
-                if self.host.is_some() {
+                if self.role == Role::Host {
                     self.save_host(&request)?
                 } else {
                     self.save_client(request.profile.ok_or("Perfil vacío.")?)?;
@@ -561,7 +653,7 @@ impl Launcher {
                 notify(view, "notice", "Configuración guardada.");
             }
             "generate_key" => {
-                if self.host.is_none() || self.running.is_some() {
+                if self.role != Role::Host || self.running.is_some() {
                     return Err("Detén el host antes de renovar la clave.".into());
                 }
                 let mut request = request;
@@ -673,7 +765,7 @@ impl Launcher {
                 if self.running.is_some() {
                     return Err("Ya existe una sesión activa.".into());
                 }
-                let args = if self.host.is_some() {
+                let args = if self.role == Role::Host {
                     self.save_host(&request)?;
                     let host = self.host.as_ref().unwrap();
                     args_for(&host.profile, Some(host))
@@ -683,7 +775,7 @@ impl Launcher {
                     args_for(&list.profiles[list.selected], None)
                 };
                 self.running = Some(Session::spawn(&args).map_err(|e| e.to_string())?);
-                if self.host.is_some() {
+                if self.role == Role::Host {
                     self.cloud.sync_needed = true;
                 }
                 self.status = "INICIANDO".into();
@@ -694,13 +786,14 @@ impl Launcher {
                 self.logs.clear();
                 notify(view, "error", "");
                 self.emit_status(view);
-                if self.host.is_none() {
+                if self.role != Role::Host {
                     window.set_visible(false);
                 }
             }
             "stop" => {
-                if self.host.is_some() {
+                if self.role == Role::Host {
                     if let Some(session) = self.running.as_mut() {
+                        self.restart_host = false;
                         session.request_stop();
                         self.status = "DETENIENDO".into();
                         self.tone = "idle";
@@ -709,7 +802,7 @@ impl Launcher {
                 }
             }
             "install" => {
-                if self.host.is_none() {
+                if self.role != Role::Host {
                     return Err("Acción exclusiva del host.".into());
                 }
                 let installer = self.dir.join("ViGEmBus_Setup.exe");
@@ -749,7 +842,7 @@ impl Launcher {
             if session.drain() {
                 self.logs = session.lines.join("\n");
                 dirty = true;
-                if self.host.is_some() && self.status != "DETENIENDO" {
+                if self.role == Role::Host && self.status != "DETENIENDO" {
                     if let Some(status) = evaluate_host_status(&session.lines) {
                         self.status = status.label.into();
                         self.tone = status.tone;
@@ -779,11 +872,26 @@ impl Launcher {
                         notify(view, "error", &error);
                     }
                     self.running = None;
+                    if self.restart_host && !self.closing {
+                        self.restart_host = false;
+                        if let Some(host) = &self.host {
+                            match Session::spawn(&args_for(&host.profile, Some(host))) {
+                                Ok(session) => {
+                                    self.running = Some(session);
+                                    self.status = "INICIANDO".into();
+                                    self.logs.clear();
+                                    self.emit_status(view);
+                                    return;
+                                }
+                                Err(error) => notify(view, "error", &error.to_string()),
+                            }
+                        }
+                    }
                     self.tone = "idle";
                     if self.last_vps_error.take().is_some() {
                         notify(view, "vps_error", "");
                     }
-                    self.status = if self.host.is_some() {
+                    self.status = if self.role == Role::Host {
                         "DETENIDO".into()
                     } else {
                         "LISTO".into()
@@ -803,14 +911,40 @@ impl Launcher {
         if dirty {
             self.emit_status(view);
         }
-        let online = self.running.is_some()
-            && self.host.is_some()
-            && self.status != "INICIANDO"
-            && self.status != "DETENIENDO";
-        let (cloud_dirty, connect) = self
-            .cloud
-            .tick(self.host.as_ref().map(|h| &h.profile), online);
+        let online = self.running.is_some() && self.role == Role::Host && self.tone == "online";
+        let (cloud_dirty, connect) = self.cloud.tick(
+            self.host
+                .as_ref()
+                .filter(|_| self.role == Role::Host)
+                .map(|h| &h.profile),
+            online,
+        );
         if cloud_dirty {
+            if let Some(host) = self.host.as_mut().filter(|_| self.role == Role::Host) {
+                if host.profile.vps.is_empty() && !self.cloud.default_vps.is_empty() {
+                    host.profile.vps = self.cloud.default_vps.clone();
+                    host.profile.vps_secret = self.cloud.default_vps_secret.clone();
+                    match host.save(&self.dir) {
+                        Ok(()) => {
+                            self.cloud.sync_needed = true;
+                            if self.status != "DETENIENDO" {
+                                if let Some(session) = self.running.as_mut() {
+                                    self.restart_host = true;
+                                    session.request_stop();
+                                    self.status = "DETENIENDO".into();
+                                    self.tone = "idle";
+                                }
+                            }
+                            self.emit_state(view, "state");
+                        }
+                        Err(error) => {
+                            host.profile.vps.clear();
+                            host.profile.vps_secret.clear();
+                            notify(view, "error", &error.to_string());
+                        }
+                    }
+                }
+            }
             self.emit_cloud(view);
         }
         if let Some((profile, save)) = connect {
@@ -821,7 +955,7 @@ impl Launcher {
     }
 }
 pub fn runtime_error(error: &dyn std::fmt::Display) {
-    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.2.\n\n{error}\n\nSe abrirá el launcher clásico."));
+    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.3.\n\n{error}"));
     unsafe {
         let _ = MessageBoxW(
             None,
@@ -832,32 +966,18 @@ pub fn runtime_error(error: &dyn std::fmt::Display) {
     }
 }
 pub fn run(
-    host: bool,
     mut monitors: Vec<String>,
-    mut microphones: Vec<String>,
+    mut mic_outputs: Vec<String>,
+    mut mic_inputs: Vec<String>,
     vigem: Option<fn() -> bool>,
     initial: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = folder()?;
     monitors.insert(0, "Monitor principal (automático)".into());
-    microphones.insert(
-        0,
-        if host {
-            "Desactivado".into()
-        } else {
-            "Predeterminado".into()
-        },
-    );
-    let host_config = if host {
-        Some(HostConfig::load(&dir)?)
-    } else {
-        None
-    };
-    let mut profiles = if host {
-        None
-    } else {
-        Some(Profiles::load(&dir)?)
-    };
+    mic_outputs.insert(0, "Desactivado".into());
+    mic_inputs.insert(0, "Predeterminado".into());
+    let host_config = Some(HostConfig::load(&dir)?);
+    let mut profiles = Some(Profiles::load(&dir)?);
     if let (Some(value), Some(profiles)) = (initial, profiles.as_mut()) {
         let p = if value.starts_with("vikingo://") {
             ConnectionProfile::from_link(value).map_err(io::Error::other)?
@@ -867,37 +987,36 @@ pub fn run(
         profiles.add(p, &dir)?;
     }
     let mut state = Launcher {
+        role: if initial.is_some() {
+            Role::Client
+        } else {
+            Role::Welcome
+        },
+        mic_inputs,
+        mic_outputs,
         dir,
         host: host_config,
         profiles,
         monitors,
-        microphones,
         ips: local_ips().iter().map(ToString::to_string).collect(),
         vigem,
         running: None,
         closing: false,
+        restart_host: false,
         last_check: Instant::now(),
         vigem_ready: vigem.is_some_and(|check| check()),
         tone: "idle",
         last_vps_error: None,
-        status: if host {
-            "DETENIDO".into()
-        } else {
-            "LISTO".into()
-        },
+        status: "LISTO".into(),
         logs: String::new(),
         generated_link: String::new(),
-        cloud: cloud_ui::CloudUi::new(host),
+        cloud: cloud_ui::CloudUi::new(),
     };
     let mut events = EventLoopBuilder::<String>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title(if host {
-            "VikingoStream Host v2.2"
-        } else {
-            "VikingoStream v2.2"
-        })
-        .with_inner_size(LogicalSize::new(800., 720.))
-        .with_min_inner_size(LogicalSize::new(520., 480.))
+        .with_title("VikingoStream v2.3")
+        .with_inner_size(LogicalSize::new(880., 740.))
+        .with_min_inner_size(LogicalSize::new(560., 500.))
         .with_theme(Some(Theme::Dark))
         .with_visible(false)
         .build(&events)?;
@@ -927,11 +1046,7 @@ pub fn run(
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     runtime_dir.push("VikingoStream");
-    runtime_dir.push(if host {
-        "host-webview"
-    } else {
-        "client-webview"
-    });
+    runtime_dir.push("webview");
     fs::create_dir_all(&runtime_dir)?;
     let mut context = WebContext::new(Some(runtime_dir));
     let html = include_str!("launcher/index.html")
@@ -970,7 +1085,7 @@ pub fn run(
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if state.host.is_some() && state.running.is_some() {
+                if state.role == Role::Host && state.running.is_some() {
                     state.closing = true;
                     if let Some(session) = state.running.as_mut() {
                         session.request_stop()
@@ -987,4 +1102,19 @@ pub fn run(
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn role_switch_requires_stopped_session() {
+    assert!(change_role(Role::Host, Role::Client, true).is_err());
+    assert!(change_role(Role::Client, Role::Welcome, true).is_err());
+    assert_eq!(
+        change_role(Role::Host, Role::Client, false),
+        Ok(Role::Client)
+    );
+    assert_eq!(
+        change_role(Role::Client, Role::Welcome, false),
+        Ok(Role::Welcome)
+    );
 }

@@ -77,7 +77,7 @@ impl InputCapture {
             keys: HashSet::new(),
             buttons: HashSet::new(),
             relative: false,
-            immersion: std::env::args().any(|arg| arg == "--immersion"),
+            immersion: crate::cli_args().iter().any(|arg| arg == "--immersion"),
             seq: 0,
             started: Instant::now(),
         }

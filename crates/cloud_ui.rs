@@ -37,11 +37,18 @@ fn url(input: &str) -> Result<String, String> {
     }
     Ok(parsed.origin().ascii_serialization())
 }
+fn winhttp_message(error: Error) -> String {
+    match error.code().0 as u32 {
+        0x80072EE2 => "Tiempo de espera agotado. Revisa tu conexión a internet o DNS.".into(),
+        0x80072EE7 => "No se pudo resolver el servidor. Revisa el DNS o la VPN.".into(),
+        _ => "No se pudo comunicar con el servidor. Revisa tu conexión a internet.".into(),
+    }
+}
 struct Handle(*mut core::ffi::c_void);
 impl Handle {
     fn check(raw: *mut core::ffi::c_void) -> Result<Self, String> {
         if raw.is_null() {
-            Err(Error::from_thread().to_string())
+            Err(winhttp_message(Error::from_thread()))
         } else {
             Ok(Self(raw))
         }
@@ -99,8 +106,8 @@ fn http(
                 0,
             ))
             .map_err(err)?;
-            WinHttpSetTimeouts(session.0, 2500, 2500, 3000, 3000)
-                .map_err(|e| err(e.to_string()))?;
+            WinHttpSetTimeouts(session.0, 6000, 6000, 10000, 10000)
+                .map_err(|e| err(winhttp_message(e)))?;
             let connect =
                 Handle::check(WinHttpConnect(session.0, PCWSTR(server.as_ptr()), port, 0))
                     .map_err(err)?;
@@ -124,7 +131,7 @@ fn http(
                 WINHTTP_OPTION_DISABLE_FEATURE,
                 Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()),
             )
-            .map_err(|e| err(e.to_string()))?;
+            .map_err(|e| err(winhttp_message(e)))?;
             WinHttpSendRequest(
                 request.0,
                 Some(&headers),
@@ -133,9 +140,9 @@ fn http(
                 bytes.len() as u32,
                 0,
             )
-            .map_err(|e| err(e.to_string()))?;
+            .map_err(|e| err(winhttp_message(e)))?;
             WinHttpReceiveResponse(request.0, std::ptr::null_mut())
-                .map_err(|e| err(e.to_string()))?;
+                .map_err(|e| err(winhttp_message(e)))?;
             let mut status = 0u32;
             let mut size = 4;
             let mut index = 0;
@@ -147,7 +154,7 @@ fn http(
                 &mut size,
                 &mut index,
             )
-            .map_err(|e| err(e.to_string()))?;
+            .map_err(|e| err(winhttp_message(e)))?;
             let mut response = vec![];
             let mut buffer = [0u8; 8192];
             loop {
@@ -158,7 +165,7 @@ fn http(
                     buffer.len() as u32,
                     &mut read,
                 )
-                .map_err(|e| err(e.to_string()))?;
+                .map_err(|e| err(winhttp_message(e)))?;
                 if read == 0 {
                     break;
                 }
@@ -250,10 +257,48 @@ struct Job {
     body: Option<Value>,
 }
 struct Reply {
+    path: String,
     epoch: u64,
     join_seq: u64,
     tag: &'static str,
     result: Result<Value, HttpError>,
+}
+fn session_file(dir: &std::path::Path) -> PathBuf {
+    let unified = dir.join("cloud_session.json");
+    if !unified.exists() {
+        let candidates = ["cloud_host_session.json", "cloud_client_session.json"];
+        let mut fallback = None;
+        for name in candidates {
+            if let Ok(bytes) = fs::read(dir.join(name)) {
+                if let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) {
+                    if saved
+                        .protected_token
+                        .as_ref()
+                        .and_then(|s| unhex(s))
+                        .and_then(|v| protect(&v, false).ok())
+                        .is_some()
+                    {
+                        fallback = Some(bytes);
+                        break;
+                    }
+                    fallback.get_or_insert(bytes);
+                }
+            }
+        }
+        if let Some(bytes) = fallback {
+            use std::io::Write;
+            if let Ok(mut file) = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&unified)
+            {
+                if file.write_all(&bytes).is_err() {
+                    let _ = fs::remove_file(&unified);
+                }
+            }
+        }
+    }
+    unified
 }
 pub struct CloudUi {
     file: Option<PathBuf>,
@@ -277,18 +322,16 @@ pub struct CloudUi {
     next_refresh: Instant,
     next_poll: Instant,
     pub sync_needed: bool,
+    pub default_vps: String,
+    pub default_vps_secret: String,
+    last_online: bool,
 }
 impl CloudUi {
-    pub fn new(host: bool) -> Self {
+    pub fn new() -> Self {
         let file = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .map(|p| {
-                p.join("VikingoStream").join(if host {
-                    "cloud_host_session.json"
-                } else {
-                    "cloud_client_session.json"
-                })
-            });
+            .map(|p| p.join("VikingoStream"))
+            .map(|dir| session_file(&dir));
         let saved = file
             .as_ref()
             .and_then(|file| fs::read(file).ok())
@@ -319,6 +362,7 @@ impl CloudUi {
                         epoch: job.epoch,
                         join_seq: job.join_seq,
                         tag: job.tag,
+                        path: job.path,
                         result,
                     })
                     .is_err()
@@ -350,11 +394,22 @@ impl CloudUi {
             next_refresh: now,
             next_poll: now,
             sync_needed: false,
+            default_vps: String::new(),
+            default_vps_secret: String::new(),
+            last_online: false,
         };
         if ui.token.is_some() {
             ui.job("me", "GET", "/api/v1/auth/me".into(), None, true);
         }
         ui
+    }
+    pub fn switch_role(&mut self, host: bool) {
+        self.next_refresh = Instant::now();
+        self.sync_needed = host;
+        self.join_seq += 1;
+        self.join = None;
+        self.join_state.clear();
+        self.requests.clear();
     }
     fn save(&self) -> Result<(), String> {
         let Some(file) = &self.file else {
@@ -425,6 +480,8 @@ impl CloudUi {
         self.epoch = self.epoch.wrapping_add(1);
         self.token = None;
         self.user = None;
+        self.default_vps.clear();
+        self.default_vps_secret.clear();
         self.hosts.clear();
         self.codes.clear();
         self.requests.clear();
@@ -437,6 +494,17 @@ impl CloudUi {
             Err("Inicia sesión en VikingoCloud.".into())
         } else {
             Ok(())
+        }
+    }
+    pub fn delete_host(&mut self, id: &str) {
+        if self.protected_action().is_ok() {
+            self.job(
+                "delete_host",
+                "DELETE",
+                format!("/api/v1/hosts/{id}"),
+                None,
+                true,
+            );
         }
     }
     pub fn action(
@@ -486,6 +554,16 @@ impl CloudUi {
                     self.reset();
                     self.save()?;
                 }
+            }
+            "cloud_delete_host" => {
+                self.protected_action()?;
+                let id = get("host_id");
+                if host_id.is_some()
+                    || !self.hosts.iter().any(|h| h["host_id"].as_str() == Some(id))
+                {
+                    return Err("Equipo no disponible.".into());
+                }
+                self.delete_host(id);
             }
             "cloud_refresh" => {
                 self.protected_action()?;
@@ -582,6 +660,18 @@ impl CloudUi {
             match reply.result {
                 Ok(value) => {
                     self.error.clear();
+                    if matches!(reply.tag, "auth" | "me" | "publish") {
+                        if let Some(vps) = value["default_vps"].as_str() {
+                            self.default_vps = vps.into();
+                            self.default_vps_secret =
+                                value["default_vps_secret"].as_str().unwrap_or("").into();
+                        }
+                        if reply.tag == "publish" && self.default_vps.is_empty() {
+                            self.default_vps = value["vps"].as_str().unwrap_or("").into();
+                            self.default_vps_secret =
+                                value["vps_secret"].as_str().unwrap_or("").into();
+                        }
+                    }
                     match reply.tag {
                         "auth" => {
                             self.token = value["token"].as_str().map(str::to_owned);
@@ -605,6 +695,11 @@ impl CloudUi {
                         }
                         "hosts" => {
                             self.hosts = value["hosts"].as_array().cloned().unwrap_or_default()
+                        }
+                        "delete_host" => {
+                            let id = reply.path.strip_prefix("/api/v1/hosts/").unwrap_or("");
+                            self.hosts.retain(|h| h["host_id"].as_str() != Some(id));
+                            self.next_refresh = Instant::now();
                         }
                         "publish" => {
                             self.next_refresh = Instant::now();
@@ -672,6 +767,11 @@ impl CloudUi {
                 }
             }
         }
+        if host.is_some() && online != self.last_online {
+            self.last_online = online;
+            self.sync_needed = true;
+            self.next_refresh = Instant::now();
+        }
         if !online && host.is_some() && !self.requests.is_empty() {
             self.requests.clear();
             dirty = true;
@@ -686,7 +786,7 @@ impl CloudUi {
                             "publish",
                             "PUT",
                             "/api/v1/hosts".into(),
-                            Some(json!(profile)),
+                            Some(json!({"profile":profile,"online":online})),
                             true,
                         );
                     } else if online && now >= self.next_heartbeat {
@@ -718,7 +818,7 @@ impl CloudUi {
                         );
                     }
                 } else if now >= self.next_refresh {
-                    self.next_refresh = now + Duration::from_secs(12);
+                    self.next_refresh = now + Duration::from_secs(2);
                     self.job("hosts", "GET", "/api/v1/hosts".into(), None, true);
                 }
             }
@@ -755,10 +855,41 @@ mod tests {
         assert!(url("https://user:password@stream.vikingonet.com").is_err());
     }
     #[test]
+    fn translates_winhttp_errors() {
+        use windows::core::HRESULT;
+        assert!(
+            winhttp_message(Error::from_hresult(HRESULT(0x80072EE2u32 as i32)))
+                .contains("Tiempo de espera")
+        );
+        assert!(
+            winhttp_message(Error::from_hresult(HRESULT(0x80072EE7u32 as i32)))
+                .contains("resolver el servidor")
+        );
+    }
+    #[test]
     fn session_dpapi_roundtrip() {
         let plain = b"test bearer token";
         let encrypted = protect(plain, true).unwrap();
         assert_ne!(encrypted, plain);
         assert_eq!(protect(&encrypted, false).unwrap(), plain);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn migrates_dpapi_session_once() {
+    let dir = std::env::temp_dir().join(format!("vikingo-migration-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let saved = Saved {
+        url: DEFAULT_URL.into(),
+        protected_token: Some(hex(&protect(&[b'a'; 64], true).unwrap())),
+    };
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let legacy = dir.join("cloud_client_session.json");
+    fs::write(&legacy, &bytes).unwrap();
+    let unified = session_file(&dir);
+    assert_eq!(fs::read(&unified).unwrap(), bytes);
+    fs::write(&legacy, b"changed").unwrap();
+    assert_eq!(fs::read(session_file(&dir)).unwrap(), bytes);
+    fs::remove_dir_all(dir).unwrap();
 }

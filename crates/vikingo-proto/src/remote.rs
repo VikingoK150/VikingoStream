@@ -26,7 +26,9 @@ pub struct Config {
 }
 impl Config {
     pub fn from_args() -> io::Result<Option<Self>> {
-        let args: Vec<String> = std::env::args().collect();
+        Self::parse(&std::env::args().skip(1).collect::<Vec<_>>())
+    }
+    pub fn parse(args: &[String]) -> io::Result<Option<Self>> {
         let get = |key: &str| args.windows(2).find(|p| p[0] == key).map(|p| p[1].as_str());
         let Some(vps) = get("--vps") else {
             return Ok(None);

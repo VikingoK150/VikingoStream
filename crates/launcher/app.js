@@ -27,19 +27,32 @@ function buildFields(role,profile){const parent=$(role+"Fields");parent.replaceC
  for(const [key,label] of [["audio","Audio"],["input","Teclado / Mouse"],["gamepad",host?"Mando Xbox 360":"Mando Bluetooth / USB"],["clipboard","Portapapeles"]])toggle(parent,label,key,profile[key]);
 }
 function collect(){let base=model.role==="host"?{...model.profile}:{...model.profiles[model.selected]};const parent=$(model.role+"Fields");for(const input of parent.querySelectorAll("[data-key]")){const key=input.dataset.key;if(["monitor","encoder","mic_output"].includes(key))continue;base[key]=input.type==="checkbox"?input.checked:input.type==="number"?Number(input.value):input.value;}return base;}
-function hostCommand(action){const data={profile:collect(),monitor:Number(document.querySelector('[data-key="monitor"]').value),encoder:document.querySelector('[data-key="encoder"]').value,mic_output:document.querySelector('[data-key="mic_output"]').value};send(action,data);}
+function hostCommand(action){const data={profile:collect(),monitor:Number($("hostFields").querySelector('[data-key="monitor"]').value),encoder:$("hostFields").querySelector('[data-key="encoder"]').value,mic_output:$("hostFields").querySelector('[data-key="mic_output"]').value};send(action,data);}
 function badge(text,tone){return el("span",text,"badge "+(tone||"idle"));}
-function status(data){if(!model)return;Object.assign(model,data);const badges=$("badges");badges.replaceChildren(badge(model.status||"LISTO",model.tone));if(model.role==="host"){const v=badge(model.vigem?"ViGEmBus · Listo":"Instalar ViGEmBus",model.vigem?"online":"idle");if(!model.vigem){v.style.cursor="pointer";v.setAttribute("role","button");v.tabIndex=0;v.onclick=()=>send("install");v.onkeydown=e=>{if(e.key==="Enter"||e.key===" ")send("install");};}badges.append(v);$("startHost").textContent=model.running?"Detener Host":"Iniciar Host";$("startHost").classList.toggle("danger",!!model.running);for(const node of $("hostFields").querySelectorAll("input,select,button"))node.disabled=!!model.running;$("saveHost").disabled=!!model.running;}else{$("connect").disabled=!!model.running||!model.profiles.length;}
+function status(data){if(!model)return;Object.assign(model,data);
+ const running=!!model.running;
+ $("home").disabled=running;
+ $("switchHost").disabled=running&&model.role!=="host";
+ $("switchClient").disabled=running&&model.role!=="client";
+ $("switchHost").setAttribute("aria-pressed",String(model.role==="host"));
+ $("switchClient").setAttribute("aria-pressed",String(model.role==="client"));
+const badges=$("badges");badges.replaceChildren(badge(model.status||"LISTO",model.tone));if(model.role==="host"){const v=badge(model.vigem?"ViGEmBus · Listo":"Instalar ViGEmBus",model.vigem?"online":"idle");if(!model.vigem){v.style.cursor="pointer";v.setAttribute("role","button");v.tabIndex=0;v.onclick=()=>send("install");v.onkeydown=e=>{if(e.key==="Enter"||e.key===" ")send("install");};}badges.append(v);$("startHost").textContent=model.running?"Detener Host":"Iniciar Host";$("startHost").classList.toggle("danger",!!model.running);for(const node of $("hostFields").querySelectorAll("input,select,button"))node.disabled=!!model.running;$("saveHost").disabled=!!model.running;}else{$("connect").disabled=!!model.running||!model.profiles.length;}
  if(data.logs!==undefined){$("logs").textContent=data.logs||"Listo.";if($("logs").parentElement.open)$("logs").scrollTop=$("logs").scrollHeight;}
 }
-function render(data){model=data;$("roleLabel").textContent=data.role==="host"?"Host":"";$("hostView").hidden=data.role!=="host";$("clientView").hidden=data.role!=="client";
+function render(data){model=data;const welcome=data.role==="welcome";
+ $("roleLabel").textContent=data.role==="host"?"Host":data.role==="client"?"Cliente":"";
+ $("welcomeView").hidden=!welcome; $("accountCard").hidden=welcome; $("roleSwitch").hidden=welcome; $("badges").hidden=welcome;
+$("hostView").hidden=data.role!=="host";$("clientView").hidden=data.role!=="client";
  if(data.role==="host"){$("hostName").textContent=data.profile.host_id||data.profile.name;$("lanAddress").textContent=data.ips[0]||"No hay IP LAN detectada"; const secondary=$("secondaryIps"); secondary.textContent=data.ips.length>1?"Otras interfaces: "+data.ips.slice(1).join(" · "):"";secondary.hidden=data.ips.length<=1;buildFields("host",data.profile);}
- else{const list=$("profileList");list.replaceChildren();data.profiles.forEach((profile,index)=>{const button=el("button",undefined,"profile"+(index===data.selected?" selected":""));button.append(el("span","▣","pc"),el("strong",profile.name),el("small",profile.vps?profile.host_id+" · VPS "+profile.vps:"LAN · "+profile.lan_ip+":"+profile.lan_port),el("small","1080p"+profile.fps+" · "+profile.bitrate+" Mbps"));button.onclick=()=>send("select",{index});list.append(button);});
+ else if(data.role==="client"){const list=$("profileList");list.replaceChildren();data.profiles.forEach((profile,index)=>{const button=el("button",undefined,"profile"+(index===data.selected?" selected":""));button.append(el("span","▣","pc"),el("strong",profile.name),el("small",profile.vps?profile.host_id+" · VPS "+profile.vps:"LAN · "+profile.lan_ip+":"+profile.lan_port),el("small","1080p"+profile.fps+" · "+profile.bitrate+" Mbps"));button.onclick=()=>send("select",{index});list.append(button);});
   const p=data.profiles[data.selected];$("selectedName").textContent=p?.name||"Sin perfiles";$("deletePc").disabled=!p;$("saveClient").disabled=!p;if(p)buildFields("client",p);else $("clientFields").replaceChildren();
  }
  status(data);renderCloud(data.cloud);
 }
 function modal(title,build){$("modalTitle").textContent=title;$("modalBody").replaceChildren();build($("modalBody"));if(!$("modal").open)$("modal").showModal();}
+for(const [id,role] of [["home","welcome"],["welcomeHost","host"],["welcomeClient","client"],["switchHost","host"],["switchClient","client"]]){
+ $(id).onclick=()=>{if(model?.role===role)return;showError("error","");send("set_role",{role});};
+}
 $("closeModal").onclick=()=>$("modal").close();
 $("pasteLink").onclick=()=>modal("Importar enlace",body=>{body.append(el("p","Pega el enlace privado vikingo:// recibido del host."));const input=el("textarea");input.placeholder="vikingo://v1/…";const button=el("button","Importar","primary");button.onclick=()=>{send("import_link",{link:input.value});$("modal").close();};body.append(input,button);input.focus();});
 $("shortcuts").onclick=()=>modal("Atajos durante la sesión",body=>{for(const line of ["F11 / Alt+Enter — Pantalla completa","Shift+F1 — Ayuda rápida","Shift+F2 — Mouse de juego / escritorio","Shift+F3 — Modo Inmersión","Shift+F4 — HUD de rendimiento","Shift+F12 — Desconectar sesión"])body.append(el("p",line));});
@@ -73,6 +86,9 @@ $("joinCode").onclick=()=>{joinActive=true;modal("Unirse con código",body=>{
  const cancel=cloudButton("Cancelar",()=>{cloudSend("cloud_cancel");joinActive=false;$("modal").close();},"secondary");
  body.append(fields,status,el("div",undefined,"share"));body.lastChild.append(join,cancel);code.focus();
 });};
+for(const [id,role] of [["home","welcome"],["welcomeHost","host"],["welcomeClient","client"],["switchHost","host"],["switchClient","client"]]){
+ $(id).onclick=()=>{if(model?.role===role)return;showError("error","");send("set_role",{role});};
+}
 $("closeModal").onclick=()=>{if(joinActive){cloudSend("cloud_cancel");joinActive=false;}$("modal").close();};
 $("modal").addEventListener("cancel",()=>{if(joinActive){cloudSend("cloud_cancel");joinActive=false;}});
 function renderCloud(data){if(!data||!model)return;cloudModel=data;
@@ -96,7 +112,16 @@ function renderCloud(data){if(!data||!model)return;cloudModel=data;
  if(model.role==="client"&&signed){
   const box=$("cloudHostList");box.replaceChildren();const hosts=data.hosts||[];
   if(!hosts.length)box.append(el("p","Todavía no hay hosts sincronizados.","muted"));
-  hosts.forEach((host,index)=>{const card=el("button",undefined,"profile");card.append(el("span","NUBE · "+(host.online?"EN LÍNEA":"DESCONECTADO"),"badge "+(host.online?"online":"idle")),el("strong",host.display_name),el("small","1080p"+(host.fps||60)+" · "+(host.bitrate||35)+" Mbps"),el("span","Conectar →","cloud-connect"));card.onclick=()=>cloudSend("cloud_connect",{},{index});box.append(card);});
+  hosts.forEach((host,index)=>{
+   const card=el("div",undefined,"profile cloud-profile");
+   card.append(el("span","NUBE · "+(host.online?"EN LÍNEA":"DESCONECTADO"),"badge "+(host.online?"online":"idle")),el("strong",host.display_name),el("small",host.host_id+" · 1080p"+(host.fps||60)+" · "+(host.bitrate||35)+" Mbps"));
+   const actions=el("div",undefined,"cloud-profile-actions");
+   actions.append(cloudButton("Conectar →",()=>cloudSend("cloud_connect",{},{index}),"primary"),cloudButton("Eliminar",()=>modal("Eliminar PC",body=>{
+    body.append(el("p","¿Eliminar "+host.display_name+" ("+host.host_id+") de tu cuenta?"));
+    body.append(cloudButton("Eliminar",()=>{cloudSend("cloud_delete_host",{host_id:host.host_id});$("modal").close();},"danger-ghost"));
+   }),"danger-ghost"));
+   card.append(actions);box.append(card);
+  });
  }
  if(joinActive){const s=$("joinStatus"),b=$("joinSubmit");if(s&&b){if(data.join_status==="pending")s.textContent="Esperando aprobación en el Host "+(data.join_host||"")+"…";
  else if(data.join_status==="approved"){joinActive=false;$("modal").close();}

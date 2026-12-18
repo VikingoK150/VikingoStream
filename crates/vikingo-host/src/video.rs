@@ -27,7 +27,7 @@ impl VideoStream {
                 "fps and bitrate must be positive",
             ));
         }
-        let args: Vec<String> = std::env::args().collect();
+        let args: Vec<String> = crate::cli_args().to_vec();
         let monitor = args
             .windows(2)
             .find(|pair| pair[0] == "--monitor")
@@ -207,7 +207,7 @@ impl Backend {
         fps: u8,
         bitrate: u8,
     ) -> io::Result<Self> {
-        let args: Vec<String> = std::env::args().collect();
+        let args: Vec<String> = crate::cli_args().to_vec();
         let mode = args
             .windows(2)
             .find(|a| a[0] == "--encoder")

@@ -3,3 +3,24 @@
 .lan-primary{font-size:19px;font-weight:700;margin:12px 0 4px}
 .secondary-ips{font:12px/1.5 Consolas,monospace;color:#94a3b8;overflow-wrap:anywhere;margin:3px 0 10px}
 .account-card{padding:15px 20px}.account-head{align-items:flex-start}.account-head strong{font-size:15px}.account-head p{margin:3px 0 0;overflow-wrap:anywhere}.account-buttons{margin:0;justify-content:flex-end}.cloud-online{color:#86efac}.cloud-settings{margin-top:12px}.cloud-settings summary{font-size:12px;color:var(--muted)}.cloud-server-row{display:flex;align-items:end;gap:10px;margin-top:12px}.cloud-server-row label{flex:1;min-width:0}#cloudError{margin-top:12px;color:#fecaca;background:#450a0a;border:1px solid #ef4444;border-radius:8px;padding:10px;overflow-wrap:anywhere}.code-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border-bottom:1px solid var(--border);padding:11px 0}.code-row>div:first-child{flex:1;min-width:170px}.code-row small{display:block;color:var(--muted)}.code-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.code-value{font:700 21px Consolas,monospace;color:#7dd3fc;letter-spacing:2px}.cloud-connect{color:#38bdf8;font-weight:700}.cloud-modal-fields{grid-template-columns:1fr;margin:10px 0 20px}#approvalText{font-size:18px;color:#f8fafc!important}#approvalTime{color:#fbbf24!important}
+
+.cloud-profile{cursor:default}.cloud-profile-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:8px}.cloud-profile-actions button{flex:1;padding:8px 12px;font-size:13px}
+
+.home-button{border:0;background:transparent;text-align:left;padding:0;white-space:normal}
+.home-button:hover{background:transparent;color:#38bdf8}
+.role-switch{display:flex;border:1px solid #334155;background:#0b1120;border-radius:11px;padding:3px;gap:2px}
+.role-switch button{border:0;border-radius:8px;background:transparent;padding:8px 18px}
+.role-switch button[aria-pressed="true"]{background:#0ea5e9;color:#07111e}
+.welcome{position:relative;min-height:calc(100vh - 155px);overflow:hidden;border-radius:18px;border:1px solid #334155;background:#0b1120;isolation:isolate}
+.welcome-choice{position:absolute;inset:0;border:0;border-radius:0;text-align:left;white-space:normal;padding:0;transition:background .3s ease;color:#f8fafc}
+.welcome-host{clip-path:polygon(0 0,63% 0,37% 100%,0 100%);background:#14263b}
+.welcome-client{clip-path:polygon(63% 0,100% 0,100% 100%,37% 100%);background:#101a2d}
+.welcome-choice:hover,.welcome-choice:focus-visible{background:#184263}
+.choice-content{display:flex;position:absolute;top:50%;transform:translateY(-50%);flex-direction:column;gap:12px;width:32%;transition:transform .3s ease}
+.welcome-host .choice-content{left:5%}.welcome-client .choice-content{right:5%}
+.welcome-choice:hover .choice-content{transform:translateY(-54%)}
+.choice-icon{font-size:40px;color:#38bdf8;line-height:1}
+.choice-content strong{font-size:clamp(19px,3vw,30px);line-height:1.15}
+.choice-content>span:last-child{color:#b8c9db;font-weight:400;line-height:1.5}
+.welcome-divider{position:absolute;inset:0;background:#0ea5e9;clip-path:polygon(62.8% 0,63.2% 0,37.2% 100%,36.8% 100%);pointer-events:none;filter:drop-shadow(0 0 5px #0ea5e9)}
+@media(max-width:600px){.welcome{min-height:calc(100vh - 135px)}.choice-content{width:34%;gap:8px}.welcome-host .choice-content{left:3%}.welcome-client .choice-content{right:3%}.choice-content strong{font-size:20px}.choice-content>span:last-child{font-size:13px}}

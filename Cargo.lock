@@ -2790,20 +2790,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "vikingo-client"
+name = "vikingo-app"
 version = "0.1.0"
 dependencies = [
- "gilrs",
  "qrcode",
  "rand",
  "serde",
  "serde_json",
- "socket2",
  "tao",
  "url",
+ "vikingo-client",
+ "vikingo-host",
  "vikingo-proto",
  "windows",
  "wry",
+]
+
+[[package]]
+name = "vikingo-client"
+version = "0.1.0"
+dependencies = [
+ "gilrs",
+ "rand",
+ "serde",
+ "serde_json",
+ "socket2",
+ "vikingo-proto",
+ "windows",
 ]
 
 [[package]]
@@ -2825,17 +2838,13 @@ dependencies = [
 name = "vikingo-host"
 version = "0.1.0"
 dependencies = [
- "qrcode",
  "rand",
  "serde",
  "serde_json",
  "socket2",
- "tao",
- "url",
  "vigem-client",
  "vikingo-proto",
  "windows",
- "wry",
 ]
 
 [[package]]

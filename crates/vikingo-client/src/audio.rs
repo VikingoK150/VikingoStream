@@ -146,7 +146,7 @@ fn select_endpoint(enumerator: &IMMDeviceEnumerator) -> Result<IMMDevice> {
             System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
         },
     };
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = crate::cli_args().to_vec();
     let Some(name) = args
         .windows(2)
         .find(|pair| pair[0] == "--audio-device")

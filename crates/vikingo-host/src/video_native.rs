@@ -1238,7 +1238,7 @@ pub fn monitor_names() -> Vec<String> {
 }
 
 fn selected_index(outputs: &[(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)]) -> Result<usize> {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = crate::cli_args().to_vec();
     let requested = args
         .windows(2)
         .find(|pair| pair[0] == "--monitor")
