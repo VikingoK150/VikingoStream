@@ -136,6 +136,12 @@ pub enum ControlMsg {
         codec: u8,
     },
     Kicked,
+    AndroidAction {
+        action: u8,
+    },
+    TextInput {
+        text: String,
+    },
     StopVideo,
     RequestKeyframe,
     StartAudio {
@@ -226,6 +232,17 @@ impl ControlMsg {
             }
             Self::VideoCodec { codec } => payload.extend_from_slice(&[17, *codec]),
             Self::Kicked => payload.push(18),
+            Self::AndroidAction { action } => payload.extend_from_slice(&[19, *action]),
+            Self::TextInput { text } => {
+                if text.len() > 1024 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "text input exceeds 1024 bytes",
+                    ));
+                }
+                payload.push(20);
+                payload.extend_from_slice(text.as_bytes());
+            }
             Self::StopVideo => payload.push(6),
             Self::RequestKeyframe => payload.push(7),
             Self::StartAudio {
@@ -373,6 +390,12 @@ impl ControlMsg {
             }),
             17 if buf.len() == 2 && buf[1] <= 1 => Ok(Self::VideoCodec { codec: buf[1] }),
             18 if buf.len() == 1 => Ok(Self::Kicked),
+            19 if buf.len() == 2 => Ok(Self::AndroidAction { action: buf[1] }),
+            20 if buf.len() <= 1025 => Ok(Self::TextInput {
+                text: String::from_utf8(buf[1..].to_vec()).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid text input UTF-8")
+                })?,
+            }),
             6 => Ok(Self::StopVideo),
             7 => Ok(Self::RequestKeyframe),
             8 if buf.len() == 9 => Ok(Self::StartAudio {
@@ -441,6 +464,55 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    #[test]
+    #[ignore = "requires the Java ReverseInterop host"]
+    fn android_host_java_interop() {
+        use std::{net::TcpStream, time::Duration};
+        let mut tcp = TcpStream::connect("127.0.0.1:39801").unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        ControlMsg::HandshakeReq {
+            token: "android-test-token".into(),
+            client_name: "Rust Android actions".into(),
+        }
+        .write_to(&mut tcp)
+        .unwrap();
+        assert_eq!(
+            ControlMsg::read_from(&mut tcp).unwrap(),
+            ControlMsg::HandshakeAck {
+                accepted: true,
+                udp_port: 39801,
+                reason: "ok:android".into()
+            }
+        );
+        for action in 1..=7 {
+            ControlMsg::AndroidAction { action }
+                .write_to(&mut tcp)
+                .unwrap();
+        }
+    }
+    #[test]
+    fn android_action_roundtrip() {
+        for action in 1..=11 {
+            let msg = ControlMsg::AndroidAction { action };
+            let mut bytes = Vec::new();
+            msg.write_to(&mut bytes).unwrap();
+            assert_eq!(bytes, [2, 0, 0, 0, 19, action]);
+            assert_eq!(ControlMsg::read_from(&mut bytes.as_slice()).unwrap(), msg);
+        }
+    }
+    #[test]
+    fn text_input_roundtrip() {
+        let msg = ControlMsg::TextInput {
+            text: "hola ñáé @/:¡¿".into(),
+        };
+        let mut bytes = Vec::new();
+        msg.write_to(&mut bytes).unwrap();
+        assert_eq!(ControlMsg::read_from(&mut bytes.as_slice()).unwrap(), msg);
+        let too_long = ControlMsg::TextInput {
+            text: "a".repeat(1025),
+        };
+        assert!(too_long.write_to(&mut Vec::new()).is_err());
+    }
     #[test]
     fn udp_header_roundtrip() {
         let hdr = UdpHeader {

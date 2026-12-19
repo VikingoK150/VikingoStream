@@ -2,7 +2,7 @@
 
 Registro de hitos completados y mejoras planificadas (`SPEC_LOCK.md` sigue gobernando los invariantes del motor de streaming).
 
-## Completado (v1.0 a v2.5.0)
+## Completado (v1.0 a v2.7.3)
 
 - **v1.0 - v1.2 (Motor LAN de baja latencia):**
   - Encoder nativo `NATIVE_DXGI_MF` (DXGI + shader HLSL BGRA a NV12 BT.709 Studio + Media Foundation H.264 CBR, pool de 6 texturas, GOP 300, fallback FFmpeg AMF sin sleep).
@@ -40,16 +40,23 @@ Registro de hitos completados y mejoras planificadas (`SPEC_LOCK.md` sigue gober
   - Rediseno completo en estilo Apple Grafito Oscuro (`#0E1015` + `#2F81F7`): header translucido fijo, chip de cuenta compacto, vista Host limpia con modal `Compartir acceso`, cuadricula unificada `Tus equipos` (`Todos / Nube / Local`), ajustes por 4 pestanas, skeletons de carga y toasts flotantes.
   - Correccion definitiva de eliminacion de PCs en la nube (refresco cada 15 s sin destruir DOM y sin re-publicacion fantasma al cambiar a la pestana Host).
 
+- **v2.6 (Cliente nativo Android y Android TV - `VikingoStream-Android.apk`):**
+  - Compilado directamente con JDK (`--release 17`) y Android SDK `36.0.0` (Java 17 puro, sin Gradle, NDK ni JARs externos).
+  - Compatible con telefonos, tablets y Android TV en un solo APK (`LAUNCHER` + `LEANBACK_LAUNCHER`).
+  - Cifrado E2E y protocolo exactos de `vikingo-proto` (X25519, HKDF-SHA256, ChaCha20-Poly1305, cascada `LAN -> P2P -> RELAY`).
+  - Interfaz Apple Grafito Oscuro, decodificacion H.264/HEVC por hardware (`MediaCodec` directo a `SurfaceView`), audio PCM via `AudioTrack`, mandos Bluetooth/USB (`InputDevice`) y navegacion D-pad.
+  - Proporcion exacta 16:9 (con opcion Llenar pantalla), modo tactil directo / modo raton (trackpad con cursor visual 1:1) e inicio de sesion en `https://stream.vikingonet.com`, codigos cortos y enlaces `vikingo://`.
+- **v2.7 - v2.7.3 (Host Android, barra lateral, teclado completo y orientacion):**
+  - Host Android integrado en el mismo APK (`MediaProjection` + `MediaCodec` H.264 de baja latencia + `AccessibilityService` con coordenadas fisicas completas), tarjeta clara de activacion de Accesibilidad (flujo de 2 pasos para Android 13+) y aviso de modo solo ver en Windows.
+  - Barra lateral flotante de 9 botones en Windows (`Vol+`, `Vol-`, `Notif`, `Atras`, `Inicio`, `Apps`, `Pegar`, `Rotar`, `Bloquear`, ocultable con `Shift+F5`), con volumen directo incluso sin Accesibilidad.
+  - Teclado espanol completo via `WM_CHAR` Unicode (`ControlMsg::TextInput`), `Enter` via `ACTION_IME_ENTER`, `Suprimir`, flechas/`Inicio`/`Fin` con `Shift`, `Ctrl+A/C/V/X` con `ClipboardManager` real, gestos continuos (`continueStroke`), tap de 15 ms y zoom multitactil con `Ctrl+Rueda`.
+  - Audio interno del telefono hacia la PC via `AudioPlaybackCapture` (Android 10+, PCM 48 kHz estereo en bloques de 960 bytes), `SCREEN_DIM_WAKE_LOCK` opcional, registro de todas las IPs LAN Wi-Fi (`localLanAddrs`) y ajustes de Host (`2-12 Mbps`, `30/60 FPS`, `960p/1280p`).
+  - Rotacion en vivo del telefono Host desde la PC (`TYPE_ACCESSIBILITY_OVERLAY`, restaurada al detener Host) y selector de orientacion (`Horizontal / Automatico / Vertical`) en `StreamActivity` del cliente Android.
+  - Tarjetas de equipos unificadas con etiqueta `"Mi cuenta"` / `"Mi cuenta · LAN"` y subtitulo `"Android"`.
+
 ---
 
 ## Proximas fases planificadas
-
-### v2.6 - Cliente nativo Android (`VikingoStream-Android.apk`)
-- Compilado directamente con JDK (`Z:\Android Studio\jbr`, `--release 17`) y Android SDK `36.0.0` (sin Gradle/AGP).
-- Compatible con Android TV y telefonos/tablets en un solo APK (`LAUNCHER` + `LEANBACK_LAUNCHER`).
-- Cifrado E2E y protocolo exactos de `vikingo-proto` en Java 17 puro (X25519, HKDF-SHA256, ChaCha20-Poly1305, cascada `LAN -> P2P -> RELAY`).
-- Decodificacion H.264/HEVC por hardware via `MediaCodec` directo a `SurfaceView`, audio PCM via `AudioTrack`, mandos Bluetooth/USB (`InputDevice`), controles tactiles y navegacion D-pad en TV.
-- Inicio de sesion en `https://stream.vikingonet.com`, codigos cortos con aprobacion en el Host e importacion de enlaces `vikingo://`.
 
 ### v3.0 - Soporte nativo Linux (Cliente y Host)
 - **Cliente:** decodificacion hardware (`VA-API` / `Vulkan Video`), audio `PipeWire`, mandos con `gilrs`.

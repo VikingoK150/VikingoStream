@@ -3,6 +3,17 @@ use std::net::{TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 use vikingo_proto::{ControlMsg, UdpHeader, UdpKind, DEFAULT_PORT, UDP_HEADER_LEN};
 
+fn android_host_flags(reason: &str) -> (bool, bool) {
+    (reason.contains("android"), reason.contains("viewonly"))
+}
+
+#[test]
+fn android_view_only_handshake() {
+    assert_eq!(android_host_flags("ok:android:viewonly"), (true, true));
+    assert_eq!(android_host_flags("ok:android"), (true, false));
+    assert_eq!(android_host_flags("ok:123"), (false, false));
+}
+
 fn client_name() -> String {
     format!(
         "VikingoStream/2.5:{}",
@@ -350,20 +361,22 @@ fn run_session(
         client_name: client_name(),
     }
     .write_to(&mut tcp)?;
-    let (udp_port, cookie) = match ControlMsg::read_from(&mut tcp)? {
-        ControlMsg::HandshakeAck {
-            accepted: true,
-            udp_port,
-            reason,
-        } => (
-            udp_port,
-            reason
-                .strip_prefix("ok:")
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0),
-        ),
-        other => return Err(format!("handshake rejected: {other:?}").into()),
-    };
+    let (udp_port, cookie, (android_host, android_view_only)) =
+        match ControlMsg::read_from(&mut tcp)? {
+            ControlMsg::HandshakeAck {
+                accepted: true,
+                udp_port,
+                reason,
+            } => (
+                udp_port,
+                reason
+                    .strip_prefix("ok:")
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0),
+                android_host_flags(&reason),
+            ),
+            other => return Err(format!("handshake rejected: {other:?}").into()),
+        };
     tcp.set_read_timeout(None)?;
     let udp = UdpSocket::bind("0.0.0.0:0")?;
     socket2::SockRef::from(&udp).set_recv_buffer_size(4 * 1024 * 1024)?;
@@ -513,7 +526,11 @@ fn run_session(
         .map(|clipboard| clipboard.incoming.clone());
     let mut capture =
         if renderer.is_some() && !crate::cli_args().iter().any(|arg| arg == "--no-input") {
-            Some(input::InputCapture::new(control.clone(), udp.try_clone()?))
+            Some(input::InputCapture::new(
+                control.clone(),
+                udp.try_clone()?,
+                android_host,
+            ))
         } else {
             None
         };
@@ -553,8 +570,11 @@ fn run_session(
     });
     *connected_once = true;
     if let Some(r) = renderer.as_mut() {
+        r.set_android_host(android_host);
         r.connected(transport, remote.is_some());
-        if wants_hevc && codec == 0 {
+        if android_view_only {
+            r.notify("Solo ver: activa Accesibilidad en el teléfono para controlar");
+        } else if wants_hevc && codec == 0 {
             r.notify("HEVC no disponible. Usando H.264.");
         }
     }

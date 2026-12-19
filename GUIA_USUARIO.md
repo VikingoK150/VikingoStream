@@ -17,18 +17,23 @@ VikingoStream te permite ver y controlar tu PC principal desde otro equipo, dent
 
 ---
 
-## 2. Que trae `VikingoStream.zip`
+## 2. Que descargar desde GitHub Releases (`v2.7.3`)
 
-Cuando descargas `VikingoStream.zip` desde los Releases de GitHub y lo descomprimes, veras estos archivos:
+Para un usuario normal bastan los dos archivos sueltos publicados en el Release:
 
-| Archivo | Para que sirve | Necesitas tocarlo? |
+- **`VikingoStream.exe`**: unico ejecutable portable para Windows 10/11 (Host y Cliente, sin DLLs externas).
+- **`VikingoStream-Android.apk`**: instalador unico para celular, tablet y Android TV (Host y Cliente).
+
+Si prefieres bajar todo junto (incluyendo el instalador opcional de mandos virtuales y los binarios de servidor), descarga **`VikingoStream.zip`**, organizado en tres carpetas:
+
+| Ruta en el ZIP | Para que sirve | Necesitas tocarlo? |
 |---|---|---|
-| `VikingoStream.exe` | App principal para Windows. Sirve tanto para transmitir (Host) como para conectarte (Cliente). | Si, es el unico programa que abres en PC. |
-| `ViGEmBus_Setup.exe` | Instalador oficial del controlador de mando virtual Xbox 360 (ViGEmBus v1.22.0, firmado por Nefarius). | Solo en la PC que transmite (Host), una sola vez, si quieres usar mandos. |
-| `VikingoStream-Android.apk` | App nativa para celular, tablet y Android TV (disponible desde la version v2.6). | Solo si vas a conectarte desde Android. |
-| `LEEME.txt` | Resumen rapido de uso. | Opcional. |
-| `vikingo-rendezvous.exe` | Servidor de enlace y relay cifrado para auto-hospedar en un VPS. | No, un usuario normal no necesita abrirlo. |
-| `vikingo-cloud.exe` | Servidor de cuentas y codigos cortos para auto-hospedar en un VPS. | No, un usuario normal no necesita abrirlo. |
+| `PC/VikingoStream.exe` | App principal para Windows (Host y Cliente). | Si, es el unico programa que abres en PC. |
+| `PC/ViGEmBus_Setup.exe` | Instalador oficial del controlador de mando virtual Xbox 360 (ViGEmBus v1.22.0, firmado por Nefarius). | Solo en la PC que transmite (Host), una sola vez, si quieres usar mandos. |
+| `PC/LEEME.txt` | Resumen rapido de uso. | Opcional. |
+| `Android/VikingoStream-Android.apk` | App nativa para celular, tablet y Android TV (Host y Cliente). | Si, instalala en tu dispositivo Android. |
+| `Servidor-Propio/vikingo-rendezvous.exe` | Servidor de enlace y relay cifrado para auto-hospedar en un VPS. | No, un usuario normal no necesita abrirlo. |
+| `Servidor-Propio/vikingo-cloud.exe` | Servidor de cuentas y codigos cortos para auto-hospedar en un VPS. | No, un usuario normal no necesita abrirlo. |
 
 ---
 
@@ -83,6 +88,8 @@ Cuando descargas `VikingoStream.zip` desde los Releases de GitHub y lo descompri
 | `Shift+F2` | Cambiar entre mouse de escritorio y mouse de juego (para shooters en primera persona). |
 | `Shift+F3` | Activar o desactivar Modo Inmersion (envia `Alt+Tab` y tecla `Windows` al PC remoto). |
 | `Shift+F4` | Mostrar u ocultar el HUD (FPS, bitrate, RTT, perdida e indicador de senal de red). |
+| `Shift+F5` | Mostrar u ocultar la barra lateral Android (cuando te conectas a un telefono). |
+| `Ctrl+Rueda` | Zoom de 2 dedos en la pantalla remota (cuando te conectas a un telefono Android). |
 | `Shift+F12` | Desconectar la sesion y liberar teclas/mando. |
 
 Nota: el simbolo `@` (`AltGr+Q` en teclado espanol) funciona con normalidad y no cierra la sesion.
@@ -91,27 +98,51 @@ Nota: el simbolo `@` (`AltGr+Q` en teclado espanol) funciona con normalidad y no
 
 ## 5. Como conectarte desde Android (celular, tablet o Android TV)
 
-Nota: el cliente nativo Android (`VikingoStream-Android.apk`) corresponde al hito **v2.6**.
-
 1. **Instala la app:** descarga `VikingoStream-Android.apk` en tu telefono, tablet o pasalo a tu Android TV por USB o una app de envio de archivos. Si Android pregunta, autoriza "Instalar apps desconocidas" para el navegador o explorador que estes usando.
 2. **Empareja tu mando (si vas a jugar):** antes de abrir VikingoStream, conecta tu mando Bluetooth (DualShock 4, DualSense, Xbox o generico) desde los ajustes de Bluetooth de Android.
-3. **Abre VikingoStream:** la app funciona tanto con pantalla tactil en celular/tablet como con control remoto (D-pad) o mando en Android TV.
+3. **Abre VikingoStream** y selecciona **Cliente**. La app funciona con pantalla tactil en celular/tablet y con control remoto (D-pad) o mando en Android TV.
 4. **Conecta a tu PC:**
    - **Con tu cuenta:** inicia sesion con el mismo correo y clave del Host y pulsa **Conectar** en tu equipo.
    - **Con codigo corto:** pulsa **Unirse con codigo**, escribe el codigo y tu nombre, y espera a que el Host pulse **Permitir**.
-   - **Con enlace:** pega o abre un enlace `vikingo://` compartido desde el Host.
+   - **Con enlace o archivo:** pega o abre un enlace `vikingo://` o un perfil `.vikingo` compartido desde el Host.
 5. **Elige el perfil segun tu red:**
    - En casa (Wi-Fi 5 GHz o cable Ethernet en Android TV): usa **LAN Ultra** o **Wi-Fi Remoto**.
    - Fuera de casa (datos moviles 4G/5G): usa **Datos 4G (720p60 · 8 Mbps)**.
 
-### Controles en Android
+### Controles y opciones en Cliente Android
 
-- **Celular o tablet (tactil):** un toque = clic izquierdo, arrastrar = mover el cursor, toque con dos dedos = clic derecho. El boton flotante discreto abre el menu rapido para mostrar/ocultar el HUD, abrir el teclado o desconectar.
-- **Android TV / mando:** navega con las flechas o D-pad y confirma con `OK` / `A`. Durante la sesion, pulsa el boton `Atras` para abrir el menu rapido (`Mostrar HUD`, `Desconectar`, `Cancelar`).
+- **Modo Tactil / Modo Raton:** desde el menu de sesion alterna entre toque directo o trackpad con cursor visual 1:1 (dos dedos = clic derecho, dos dedos arrastrar = scroll).
+- **Ajuste de imagen:** cambia entre proporcion exacta **16:9** o **Llenar pantalla**.
+- **Orientacion:** en el menu de sesion elige **Horizontal**, **Automatico** o **Vertical**.
+- **Android TV / mando:** navega con las flechas o D-pad y confirma con `OK` / `A`. Durante la sesion, pulsa `Atras` para abrir el menu rapido.
 
 ---
 
-## 6. Preguntas frecuentes y solucion rapida
+## 6. Controlar tu telefono Android desde la PC (Host Android)
+
+1. Abre `VikingoStream` en tu telefono y selecciona la pestana **Host**.
+2. **Activa el control remoto (Accesibilidad, una sola vez):**
+   - Si aparece la tarjeta ambar **Solo ver · Control remoto desactivado**, pulsa **Activar control remoto ->**.
+   - En **Android 13 o superior**: pulsa primero **1. Info de la app**, toca el menu de tres puntos y elige **Permitir ajustes restringidos**.
+   - Despues pulsa **2. Abrir Accesibilidad**, selecciona **VikingoStream** y activalo.
+   - Nota: sin Accesibilidad puedes ver la pantalla y usar `Vol+`/`Vol-`, pero no mouse ni teclado.
+3. **Ajusta calidad y audio (opcional):** en **Ajustes del Host** puedes elegir bitrate (`2`, `4`, `6`, `8` o `12 Mbps`), FPS (`30` o `60`), resolucion (`960p` o `1280p`), **Mantener pantalla encendida (atenuada)** y **Audio interno del telefono (Android 10+)**.
+4. **Inicia la transmision:** pulsa **Iniciar transmision** y acepta compartir pantalla completa en Android.
+5. **Conecta desde tu PC:** abre `VikingoStream.exe` en modo **Cliente**. Si iniciaste sesion con la misma cuenta, tu telefono aparecera en **Tus equipos** con etiqueta `Mi cuenta` y subtitulo `Android`. Pulsa **Conectar**.
+
+### Barra lateral Android y teclado en PC
+
+Cuando controlas un telefono desde Windows aparece una barra lateral flotante de 9 botones (puedes ocultarla/mostrarla con `Shift+F5`):
+
+- `Vol +`, `Vol -`, `Notif`, `Atras`, `Inicio`, `Apps`, `Pegar`, `Rotar` (alterna vertical/horizontal en vivo y restaura al detener Host) y `Bloquear`.
+- **Teclado completo:** soporta teclado espanol (tildes, `ñ`, simbolos), `Enter` para enviar busquedas/URLs, `Suprimir`, `Retroceso`, flechas/`Inicio`/`Fin` (con `Shift` para seleccionar) y `Ctrl+A`, `Ctrl+C`, `Ctrl+V` y `Ctrl+X`.
+- **Zoom:** `Ctrl+Rueda` hace pellizco de 2 dedos sobre la posicion del cursor.
+
+Nota sobre bloqueo de pantalla: en **Android 15 QPR1 o superior**, el propio sistema operativo revoca `MediaProjection` al bloquear manualmente la pantalla por seguridad. Mantener activado **Mantener pantalla encendida (atenuada)** evita cortes por inactividad.
+
+---
+
+## 7. Preguntas frecuentes y solucion rapida
 
 - **La PC no reconoce mi mando:** verifica haber instalado `ViGEmBus_Setup.exe` en la PC que transmite (Host) y reinicia el Host.
 - **La imagen se ve borrosa o va lenta por datos moviles (4G/5G):** cambia al preset **Datos 4G (720p60 · 8 Mbps)** en **Ajustes -> Video y Audio**.

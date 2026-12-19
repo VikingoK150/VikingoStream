@@ -99,7 +99,7 @@ fn http(
         let headers: Vec<u16> = headers.encode_utf16().collect();
         unsafe {
             let session = Handle::check(WinHttpOpen(
-                w!("VikingoStream/2.5"),
+                w!("VikingoStream/2.7.3"),
                 WINHTTP_ACCESS_TYPE_NO_PROXY,
                 PCWSTR::null(),
                 PCWSTR::null(),
@@ -976,7 +976,7 @@ pub fn check_release() -> std::sync::mpsc::Receiver<Option<(String, String)>> {
         .and_then(|value| {
             let tag = value["tag_name"].as_str()?;
             let url = value["html_url"].as_str()?;
-            (newer_version("2.5.0", tag)
+            (newer_version("2.7.3", tag)
                 && url.starts_with("https://github.com/VikingoK150/VikingoStream/releases/tag/"))
             .then(|| (tag.to_string(), url.to_string()))
         });

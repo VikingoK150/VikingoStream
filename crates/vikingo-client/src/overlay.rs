@@ -8,6 +8,62 @@ use windows::{
         UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
     },
 };
+const ANDROID_BUTTONS: [(&str, &str, u8); 9] = [
+    ("+", "Vol +", 5),
+    ("−", "Vol −", 6),
+    ("▤", "Notif", 4),
+    ("‹", "Atrás", 1),
+    ("⌂", "Inicio", 2),
+    ("▣", "Apps", 3),
+    ("P", "Pegar", 8),
+    ("↻", "Rotar", 11),
+    ("▰", "Bloquear", 7),
+];
+fn hit_button(x: i32, y: i32, w: i32, h: i32) -> Option<usize> {
+    if x < 2 || x >= w - 2 || y < 2 || y >= h - 2 || h <= 4 {
+        return None;
+    }
+    let n = ANDROID_BUTTONS.len() as i32;
+    (0..ANDROID_BUTTONS.len()).find(|&i| y < 2 + (h - 4) * (i as i32 + 1) / n)
+}
+pub fn fit_video(
+    w: u32,
+    h: u32,
+    fw: u32,
+    fh: u32,
+    bar: u32,
+) -> vikingo_proto::settings::AspectRect {
+    let fit = vikingo_proto::settings::fit_aspect(w, h, fw, fh);
+    if w - fit.left - fit.width >= bar {
+        fit
+    } else {
+        vikingo_proto::settings::fit_aspect(w.saturating_sub(bar).max(1), h, fw, fh)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn android_buttons_and_fit() {
+        let n = ANDROID_BUTTONS.len() as i32;
+        let h = 400;
+        let step = (h - 4) / n;
+        for (i, action) in [5, 6, 4, 1, 2, 3, 8, 11, 7].into_iter().enumerate() {
+            assert_eq!(
+                hit_button(20, 2 + step * i as i32 + step / 2, 52, h)
+                    .map(|idx| ANDROID_BUTTONS[idx].2),
+                Some(action)
+            );
+        }
+        assert_eq!(hit_button(52, 20, 52, h), None);
+        assert_eq!(
+            fit_video(1920, 1080, 450, 1000, 56),
+            fit_video(1920, 1080, 450, 1000, 0)
+        );
+        let fit = fit_video(500, 800, 500, 800, 56);
+        assert!(fit.left + fit.width <= 444);
+    }
+}
 fn color(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
 }
@@ -19,12 +75,14 @@ enum Kind {
     Toast,
     Help,
     Hud,
+    Android,
 }
 struct Paint {
     kind: Kind,
     text: String,
     font: HFONT,
     secondary: HFONT,
+    hover: Option<usize>,
 }
 struct Panel {
     hwnd: HWND,
@@ -37,7 +95,14 @@ impl Panel {
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
             let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                WS_EX_LAYERED
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOOLWINDOW
+                    | if kind == Kind::Android {
+                        WINDOW_EX_STYLE(0)
+                    } else {
+                        WS_EX_TRANSPARENT
+                    },
                 w!("VikingoOverlay"),
                 w!(""),
                 WS_POPUP,
@@ -68,7 +133,7 @@ impl Panel {
                 w!("Segoe UI Semibold"),
             );
             let secondary = CreateFontW(
-                -((15 * dpi / 96) as i32),
+                -(((if kind == Kind::Android { 11 } else { 15 }) * dpi / 96) as i32),
                 0,
                 0,
                 0,
@@ -88,6 +153,7 @@ impl Panel {
                 text: String::new(),
                 font,
                 secondary,
+                hover: None,
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *paint as *mut Paint) as isize);
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 238, LWA_ALPHA);
@@ -139,7 +205,18 @@ impl Drop for Panel {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+            WM_NCHITTEST => {
+                let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Paint;
+                LRESULT(if state.as_ref().is_some_and(|s| s.kind == Kind::Android) {
+                    HTCLIENT as isize
+                } else {
+                    HTTRANSPARENT as isize
+                })
+            }
+            WM_SETCURSOR => {
+                SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+                LRESULT(1)
+            }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
@@ -149,11 +226,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let Some(state) = state.as_ref() {
                     let mut r = RECT::default();
                     let _ = GetClientRect(hwnd, &mut r);
-                    let brush = CreateSolidBrush(color(15, 23, 42));
+                    let brush = CreateSolidBrush(if state.kind == Kind::Android {
+                        color(22, 25, 34)
+                    } else {
+                        color(15, 23, 42)
+                    });
                     let pen = CreatePen(
                         PS_SOLID,
                         1,
-                        if state.kind == Kind::Help {
+                        if state.kind == Kind::Android {
+                            color(43, 49, 64)
+                        } else if state.kind == Kind::Help {
                             color(56, 189, 248)
                         } else {
                             color(71, 85, 105)
@@ -170,7 +253,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let old_font = SelectObject(dc, HGDIOBJ(state.font.0));
                     let dpi = GetDpiForWindow(hwnd).max(96) as i32;
                     let scale = |x| x * dpi / 96;
-                    if state.kind == Kind::Toast {
+                    if state.kind == Kind::Android {
+                        SetTextColor(dc, color(240, 243, 248));
+                        for (i, (icon, label, _)) in ANDROID_BUTTONS.iter().enumerate() {
+                            let mut bounds = RECT {
+                                left: 2,
+                                right: r.right - 2,
+                                top: 2 + (r.bottom - 4) * i as i32 / ANDROID_BUTTONS.len() as i32,
+                                bottom: 2
+                                    + (r.bottom - 4) * (i as i32 + 1)
+                                        / ANDROID_BUTTONS.len() as i32,
+                            };
+                            if state.hover == Some(i) {
+                                let brush = CreateSolidBrush(color(47, 129, 247));
+                                FillRect(dc, &bounds, brush);
+                                let _ = DeleteObject(HGDIOBJ(brush.0));
+                            }
+                            let mid = (bounds.top + bounds.bottom) / 2;
+                            let mut icon_bounds = RECT {
+                                bottom: mid + 1,
+                                ..bounds
+                            };
+                            SelectObject(dc, HGDIOBJ(state.font.0));
+                            DrawTextW(
+                                dc,
+                                &mut wide(icon),
+                                &mut icon_bounds,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                            );
+                            bounds.top = mid;
+                            SelectObject(dc, HGDIOBJ(state.secondary.0));
+                            DrawTextW(
+                                dc,
+                                &mut wide(label),
+                                &mut bounds,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                            );
+                        }
+                    } else if state.kind == Kind::Toast {
                         SetTextColor(dc, color(248, 250, 252));
                         let mut text = wide(&state.text);
                         let mut bounds = RECT {
@@ -246,6 +366,8 @@ pub struct Overlays {
     toast: Panel,
     help: Panel,
     hud: Panel,
+    android: Panel,
+    pub android_visible: bool,
     until: Option<Instant>,
     pub help_visible: bool,
     pub hud_visible: bool,
@@ -267,6 +389,8 @@ impl Overlays {
                 toast: Panel::new(owner, Kind::Toast)?,
                 help: Panel::new(owner, Kind::Help)?,
                 hud: Panel::new(owner, Kind::Hud)?,
+                android: Panel::new(owner, Kind::Android)?,
+                android_visible: false,
                 until: None,
                 help_visible: false,
                 hud_visible: false,
@@ -274,6 +398,31 @@ impl Overlays {
                 transport: "LAN".into(),
             })
         }
+    }
+    pub fn bar_width(&self, owner: HWND) -> u32 {
+        if self.android_visible {
+            (56 * unsafe { GetDpiForWindow(owner) }.max(96)) / 96
+        } else {
+            0
+        }
+    }
+    pub fn android_message(&self, msg: &MSG) -> Option<Option<u8>> {
+        if msg.hwnd != self.android.hwnd {
+            return None;
+        }
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.android.hwnd, &mut r);
+        }
+        let x = msg.lParam.0 as u16 as i16 as i32;
+        let y = (msg.lParam.0 >> 16) as u16 as i16 as i32;
+        Some(
+            if msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONDBLCLK {
+                hit_button(x, y, r.right, r.bottom).map(|i| ANDROID_BUTTONS[i].2)
+            } else {
+                None
+            },
+        )
     }
     pub fn toast(&mut self, text: &str, duration: Duration) {
         self.toast.text(text.into());
@@ -320,9 +469,26 @@ impl Overlays {
                 active && self.until.is_some_and(|until| Instant::now() < until),
             );
             let help_w = scale(660).min(w.saturating_sub(scale(20))).max(1);
-            let help_h = scale(252).min(h).max(1);
+            let help_h = scale(286).min(h).max(1);
+            let bar_w = scale(52).min(w).max(1);
+            let bar_h = scale(400).min(h).max(1);
+            let bar_x = origin.x + w - bar_w - scale(4);
+            let bar_y = origin.y + (h - bar_h) / 2;
+            self.android
+                .place((bar_x, bar_y, bar_w, bar_h), active && self.android_visible);
+            let mut cursor = POINT::default();
+            let _ = GetCursorPos(&mut cursor);
+            let hover = if active && self.android_visible {
+                hit_button(cursor.x - bar_x, cursor.y - bar_y, bar_w, bar_h)
+            } else {
+                None
+            };
+            if self.android.paint.hover != hover {
+                self.android.paint.hover = hover;
+                let _ = InvalidateRect(Some(self.android.hwnd), None, false);
+            }
             if self.help_visible {
-                self.help.text(format!("ATAJOS DE VIKINGOSTREAM\nF11 / Alt+Enter      Pantalla completa [{}]\nShift+F2             Mouse de juego [{}]\nShift+F3              Modo Inmersion [{}]\nShift+F4             HUD de rendimiento [{}]\nShift+F1             Mostrar / ocultar ayuda\nShift+F12             Desconectar sesion",on(fullscreen),on(relative),on(immersion),on(self.hud_visible)));
+                self.help.text(format!("ATAJOS DE VIKINGOSTREAM\nF11 / Alt+Enter      Pantalla completa [{}]\nShift+F2             Mouse de juego [{}]\nShift+F3              Modo Inmersion [{}]\nShift+F4             HUD de rendimiento [{}]\nShift+F1             Mostrar / ocultar ayuda\nShift+F5             Barra Android\nShift+F12             Desconectar sesion",on(fullscreen),on(relative),on(immersion),on(self.hud_visible)));
             }
             self.help.place(
                 (

@@ -9,3 +9,8 @@ Thumbs.db
 *.db-wal
 *.db-shm
 cloud_*_session.json
+/android/build/
+/android/*.keystore
+/android/*.jks
+.idea/
+*.iml

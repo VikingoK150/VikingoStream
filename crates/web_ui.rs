@@ -1065,7 +1065,7 @@ impl Launcher {
     }
 }
 pub fn runtime_error(error: &dyn std::fmt::Display) {
-    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.5.\n\n{error}"));
+    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.7.3.\n\n{error}"));
     unsafe {
         let _ = MessageBoxW(
             None,
@@ -1146,7 +1146,7 @@ pub fn run(
         })
         .build();
     let window = WindowBuilder::new()
-        .with_title("VikingoStream v2.5")
+        .with_title("VikingoStream v2.7.3")
         .with_inner_size(LogicalSize::new(960., 700.))
         .with_min_inner_size(LogicalSize::new(560., 520.))
         .with_theme(Some(Theme::Dark))

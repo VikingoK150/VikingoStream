@@ -150,6 +150,7 @@ pub struct Renderer {
     video_size: (u32, u32),
     fullscreen: Option<RECT>,
     overlays: Overlays,
+    android_host: bool,
     gamepad: bool,
     local_keys: HashSet<usize>,
     relative: bool,
@@ -320,6 +321,7 @@ impl Renderer {
                 size: (current.Width, current.Height),
                 fullscreen: None,
                 overlays,
+                android_host: false,
                 gamepad: false,
                 local_keys: HashSet::new(),
                 relative: false,
@@ -343,6 +345,16 @@ impl Renderer {
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                 if message.message == WM_QUIT {
                     return false;
+                }
+                if let Some(action) = self.overlays.android_message(&message) {
+                    if let (Some(action), Some(input)) = (action, input.as_deref_mut()) {
+                        input.release();
+                        if self.android_host {
+                            input.android_action(action);
+                        }
+                    }
+                    DispatchMessageW(&message);
+                    continue;
                 }
                 if message.message == WM_KILLFOCUS {
                     self.local_keys.clear();
@@ -371,10 +383,25 @@ impl Renderer {
                                     "HUD de rendimiento: DESACTIVADO"
                                 });
                             }
+                            Shortcut::AndroidBar => {
+                                self.overlays.android_visible = !self.overlays.android_visible;
+                                if let Some(input) = input.as_deref_mut() {
+                                    input.release();
+                                    self.update_modes(input);
+                                }
+                            }
                             Shortcut::Disconnect => return false,
                             Shortcut::Mouse | Shortcut::Immersion => {
+                                if shortcut == Shortcut::Mouse && self.overlays.android_visible {
+                                    self.overlays.android_visible = false;
+                                }
                                 if let Some(input) = input.as_deref_mut() {
-                                    if !input.message(self.hwnd, &message, self.video_size) {
+                                    if !input.message(
+                                        self.hwnd,
+                                        &message,
+                                        self.video_size,
+                                        self.overlays.bar_width(self.hwnd),
+                                    ) {
                                         return false;
                                     }
                                     self.update_modes(input);
@@ -388,7 +415,12 @@ impl Renderer {
                     }
                 }
                 if let Some(input) = input.as_deref_mut() {
-                    if !input.message(self.hwnd, &message, self.video_size) {
+                    if !input.message(
+                        self.hwnd,
+                        &message,
+                        self.video_size,
+                        self.overlays.bar_width(self.hwnd),
+                    ) {
                         return false;
                     }
                     self.update_modes(input);
@@ -463,6 +495,10 @@ impl Renderer {
     }
     pub fn notify(&mut self, text: &str) {
         self.overlays.toast(text, Duration::from_millis(2200));
+    }
+    pub fn set_android_host(&mut self, android_host: bool) {
+        self.android_host = android_host;
+        self.overlays.android_visible = android_host;
     }
     pub fn connected(&mut self, transport: &str, e2e: bool) {
         self.overlays.set_transport(transport);
@@ -743,7 +779,8 @@ impl Renderer {
                 },
                 Some(&mut output),
             )?;
-            let fit = vikingo_proto::settings::fit_aspect(w, h, width, height);
+            let fit =
+                crate::overlay::fit_video(w, h, width, height, self.overlays.bar_width(self.hwnd));
             let source = RECT {
                 left: 0,
                 top: 0,
@@ -884,7 +921,13 @@ impl Renderer {
             }
             self.context
                 .OMSetRenderTargets(Some(&[self.target.clone()]), None);
-            let fit = vikingo_proto::settings::fit_aspect(size.0, size.1, visible.0, visible.1);
+            let fit = crate::overlay::fit_video(
+                size.0,
+                size.1,
+                visible.0,
+                visible.1,
+                self.overlays.bar_width(self.hwnd),
+            );
             let (vw, vh) = (fit.width as f32, fit.height as f32);
             if fit.width < size.0 || fit.height < size.1 {
                 self.context

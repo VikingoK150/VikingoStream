@@ -20,6 +20,7 @@ pub(crate) enum Shortcut {
     Mouse,
     Immersion,
     Hud,
+    AndroidBar,
     Disconnect,
 }
 
@@ -41,6 +42,7 @@ fn shortcut(vk: u32, shift: bool, control: bool, alt: bool) -> Option<Shortcut> 
         0x71 => Some(Shortcut::Mouse),
         0x72 => Some(Shortcut::Immersion),
         0x73 => Some(Shortcut::Hud),
+        0x74 => Some(Shortcut::AndroidBar),
         0x7b => Some(Shortcut::Disconnect),
         _ => None,
     }
@@ -66,11 +68,13 @@ pub struct InputCapture {
     buttons: HashSet<u8>,
     relative: bool,
     immersion: bool,
+    android_host: bool,
+    high_surrogate: Option<u16>,
     seq: u32,
     started: Instant,
 }
 impl InputCapture {
-    pub fn new(tcp: Arc<Mutex<TcpStream>>, udp: UdpSocket) -> Self {
+    pub fn new(tcp: Arc<Mutex<TcpStream>>, udp: UdpSocket, android_host: bool) -> Self {
         Self {
             tcp,
             udp,
@@ -78,6 +82,8 @@ impl InputCapture {
             buttons: HashSet::new(),
             relative: false,
             immersion: crate::cli_args().iter().any(|arg| arg == "--immersion"),
+            android_host,
+            high_surrogate: None,
             seq: 0,
             started: Instant::now(),
         }
@@ -174,6 +180,21 @@ impl InputCapture {
             }
         }
     }
+    pub fn android_action(&self, action: u8) {
+        let _ = ControlMsg::AndroidAction { action }.write_to(&mut *self.tcp.lock().unwrap());
+    }
+    fn text_input(&self, text: &str) {
+        let _ = ControlMsg::TextInput {
+            text: text.to_string(),
+        }
+        .write_to(&mut *self.tcp.lock().unwrap());
+    }
+    fn is_android_control_key(scan: u16, ctrl: bool) -> bool {
+        matches!(
+            scan,
+            29 | 42 | 54 | 28 | 14 | 83 | 1 | 15 | 75 | 77 | 72 | 80 | 71 | 79 | 91 | 92
+        ) || (ctrl && matches!(scan, 30 | 45 | 46 | 47))
+    }
     pub fn relative(&self) -> bool {
         self.relative
     }
@@ -197,7 +218,13 @@ impl InputCapture {
             }
         }
     }
-    pub fn message(&mut self, hwnd: HWND, msg: &MSG, video_size: (u32, u32)) -> bool {
+    pub fn message(
+        &mut self,
+        hwnd: HWND,
+        msg: &MSG,
+        video_size: (u32, u32),
+        bar_width: u32,
+    ) -> bool {
         unsafe {
             let keydown = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
             let keyup = msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP;
@@ -226,7 +253,34 @@ impl InputCapture {
                     Some(_) => return true,
                     None => {}
                 }
-                self.key(scan, ext, keydown);
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                if !self.android_host
+                    || Self::is_android_control_key(scan, ctrl)
+                    || (!keydown && self.keys.contains(&(scan, ext)))
+                {
+                    self.key(scan, ext, keydown);
+                }
+                return true;
+            }
+            if msg.message == WM_CHAR && self.android_host {
+                let ch = (msg.wParam.0 & 0xFFFF) as u16;
+                if (0xD800..=0xDBFF).contains(&ch) {
+                    self.high_surrogate = Some(ch);
+                } else if (0xDC00..=0xDFFF).contains(&ch) {
+                    if let Some(hi) = self.high_surrogate.take() {
+                        if let Ok(s) = String::from_utf16(&[hi, ch]) {
+                            self.text_input(&s);
+                        }
+                    }
+                } else {
+                    self.high_surrogate = None;
+                    if ch >= 0x20 && ch != 0x7F {
+                        if let Some(c) = char::from_u32(ch as u32) {
+                            let mut buf = [0u8; 4];
+                            self.text_input(c.encode_utf8(&mut buf));
+                        }
+                    }
+                }
                 return true;
             }
             if msg.message == WM_KILLFOCUS {
@@ -260,11 +314,12 @@ impl InputCapture {
             let _ = GetClientRect(hwnd, &mut r);
             let w = r.right - r.left;
             let h = r.bottom - r.top;
-            let fit = vikingo_proto::settings::fit_aspect(
+            let fit = crate::overlay::fit_video(
                 w.max(0) as u32,
                 h.max(0) as u32,
                 video_size.0,
                 video_size.1,
+                bar_width,
             );
             let (vw, vh, left, top) = (
                 fit.width as i32,
@@ -302,6 +357,14 @@ impl InputCapture {
             }
             if msg.message == WM_MOUSEWHEEL || msg.message == WM_MOUSEHWHEEL {
                 let delta = (msg.wParam.0 >> 16) as u16 as i16;
+                if self.android_host
+                    && msg.message == WM_MOUSEWHEEL
+                    && GetKeyState(VK_CONTROL.0 as i32) < 0
+                    && delta != 0
+                {
+                    self.android_action(if delta > 0 { 9 } else { 10 });
+                    return true;
+                }
                 self.send(InputState::MouseWheel {
                     dx: if msg.message == WM_MOUSEHWHEEL {
                         delta
@@ -427,6 +490,7 @@ fn shift_function_shortcuts_preserve_altgr() {
         (0x71, Shortcut::Mouse),
         (0x72, Shortcut::Immersion),
         (0x73, Shortcut::Hud),
+        (0x74, Shortcut::AndroidBar),
         (0x7b, Shortcut::Disconnect),
     ] {
         assert_eq!(shortcut(vk, true, false, false), Some(expected));

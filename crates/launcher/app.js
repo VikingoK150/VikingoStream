@@ -365,6 +365,7 @@ $("shortcuts").onclick = () =>
       "Shift+F2 — Mouse de juego / escritorio",
       "Shift+F3 — Modo Inmersión",
       "Shift+F4 — HUD de rendimiento",
+      "Shift+F5 — Mostrar/ocultar barra Android",
       "Shift+F12 — Desconectar sesión",
     ])
       body.append(el("p", line));
@@ -864,20 +865,37 @@ function renderTeams(data) {
     if (filter !== "all" && filter !== (cloud ? "cloud" : "local")) continue;
     const card = el("article", undefined, "profile card");
     const head = el("div", undefined, "card-top");
+    const sameLan =
+      cloud &&
+      p.lan_ip &&
+      Array.isArray(model.ips) &&
+      model.ips.some(
+        (ip) =>
+          ip &&
+          ip.split(".").slice(0, 3).join(".") ===
+            p.lan_ip.split(".").slice(0, 3).join("."),
+      );
     head.append(
       badge(
         cloud ? (p.online ? "En línea" : "Desconectado") : "Local LAN",
         cloud && p.online ? "online" : "idle",
       ),
-      badge(cloud ? "Nube" : "Local", "origin"),
+      badge(
+        cloud ? (sameLan ? "Mi cuenta · LAN" : "Mi cuenta") : "Local",
+        "origin",
+      ),
     );
+    const hostLabel =
+      p.host_id && p.host_id.startsWith("android-")
+        ? "Android"
+        : p.host_id || p.lan_ip;
     card.append(
       head,
       el("h3", cloud ? p.display_name : p.name),
       el(
         "small",
         [
-          p.host_id || p.lan_ip,
+          hostLabel,
           p.resolution || "1080p",
           (p.fps || 60) + " FPS",
           (p.bitrate || 35) + " Mbps",
