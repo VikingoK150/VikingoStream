@@ -1,0 +1,55 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: cargo build --release --bin VikingoStream --bin vikingo-cloud --bin vikingo-rendezvous
+      - shell: powershell
+        run: |
+          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" 'platforms;android-36' 'build-tools;36.0.0'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & android\build-apk.ps1
+          New-Item -ItemType Directory -Force package/PC,package/Android,package/Servidor-Propio | Out-Null
+          Copy-Item target/release/VikingoStream.exe dist/
+          Copy-Item dist/VikingoStream.exe package/PC/
+          Copy-Item dist/VikingoStream-Android.apk package/Android/
+          Copy-Item target/release/vikingo-cloud.exe,target/release/vikingo-rendezvous.exe package/Servidor-Propio/
+          'ViGEmBus (opcional): https://github.com/nefarius/ViGEmBus/releases' | Set-Content package/PC/LEEME.txt
+          Compress-Archive -Path package/* -DestinationPath dist/VikingoStream.zip -Force
+          $names = @('VikingoStream.exe','VikingoStream-Android.apk','VikingoStream.zip')
+          $names | ForEach-Object { "{0}  {1}" -f (Get-FileHash "dist/$_").Hash.ToLowerInvariant(),$_ } | Set-Content -Encoding ASCII dist/SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@v2
+        continue-on-error: true
+        with:
+          subject-path: |
+            dist/VikingoStream.exe
+            dist/VikingoStream-Android.apk
+            dist/VikingoStream.zip
+            dist/SHA256SUMS.txt
+      - shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag
+          if ($LASTEXITCODE) {
+            gh release create $tag --verify-tag --notes 'Build publico. APK firmado con clave de compilacion local efimera; no actualiza instalaciones con otra firma. ViGEmBus opcional: https://github.com/nefarius/ViGEmBus/releases'
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          gh release upload $tag dist/VikingoStream.exe dist/VikingoStream-Android.apk dist/VikingoStream.zip dist/SHA256SUMS.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

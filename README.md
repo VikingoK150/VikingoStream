@@ -1,6 +1,8 @@
 # VikingoStream
 
-VikingoStream es una aplicacion de streaming de pantalla y control remoto de baja latencia, cifrada de extremo a extremo, para **Windows 10/11**, **Android** y **Android TV**.
+[Benchmarks](BENCHMARKS.md) | [Seguridad](SECURITY.md) | [Historial](CHANGELOG.md) | [Hoja de ruta](ROADMAP.md) | [Cronometro](docs/stopwatch.html) | [Discussions](https://github.com/VikingoK150/VikingoStream/discussions)
+
+VikingoStream es una aplicacion de streaming de pantalla y control remoto de baja latencia, con cifrado extremo a extremo en sesiones VPS/E2E, para **Windows 10/11**, **Android** y **Android TV**.
 
 Te permite resolver tres casos de uso con dos unicos archivos (`VikingoStream.exe` y `VikingoStream-Android.apk`):
 
@@ -37,6 +39,10 @@ Si eres usuario final, **no necesitas bajar nada complicado ni instalar dependen
 | `VikingoStream.exe` | Windows 10/11 (x64) | Si (en PC) | App unica portable con **Host** y **Cliente** incluidos. No requiere DLLs externas ni instalador. |
 | `VikingoStream-Android.apk` | Android 9+, tablets y Android TV | Si (en Android) | App unica con **Host** y **Cliente** incluidos. |
 | `VikingoStream.zip` | Opcional (todo en un paquete) | Opcional | Todo organizado en carpetas (`PC/`, `Android/` y `Servidor-Propio/`), incluyendo el instalador de mando virtual `ViGEmBus_Setup.exe`. |
+
+### Verificar integridad
+
+Descarga SHA256SUMS.txt del Release y compara con Get-FileHash -Algorithm SHA256 o sha256sum -c SHA256SUMS.txt. Consulta [SECURITY.md](SECURITY.md).
 
 ### Que trae `VikingoStream.zip` por dentro
 
@@ -77,9 +83,9 @@ Puedes cambiar entre **Host** y **Cliente** en cualquier momento desde la barra 
 
 ### Como viaja la conexion (LAN, P2P o RELAY)
 
-Cuando te conectas mediante cuenta, codigo corto o perfil VPS, VikingoStream prueba automaticamente en este orden para darte siempre la menor latencia posible:
+Cuando te conectas mediante cuenta, codigo corto o perfil VPS, VikingoStream prueba automaticamente en este orden priorizando rutas directas:
 
-1. **`LAN` (directo en tu Wi-Fi o cable):** si ambos equipos estan en la misma red local, el trafico va directo entre ellos (aprox. 0.5 a 8 ms).
+1. **`LAN` (directo en tu Wi-Fi o cable):** si ambos equipos estan en la misma red local, el trafico va directo entre ellos.
 2. **`P2P` (directo por Internet):** si estan en redes distintas, intenta perforar NAT (hole punching) para conectar ambos equipos sin pasar por servidores intermedios.
 3. **`RELAY` (respaldo cifrado):** si la red es muy restrictiva (por ejemplo CGNAT estricto de 4G/5G), el servidor VPS reenvia paquetes ya cifrados sin poder leerlos.
 
@@ -332,6 +338,8 @@ Al conectarte a un telefono Android aparece automaticamente una barra flotante a
 ---
 
 ## 8. Seguridad y privacidad
+
+LAN directa clasica sin VPS transmite en texto plano. VikingoCloud almacena perfiles con tokens de conexion. Consulta [modelo de amenazas y captura Wireshark](SECURITY.md) y [mediciones y limites](BENCHMARKS.md).
 
 - **Cifrado extremo a extremo (E2E):** el intercambio de claves usa **X25519 efimero + HKDF-SHA256** y los datos de video, audio, teclado, mouse y mando se cifran con **ChaCha20-Poly1305** con proteccion anti-replay de 64 paquetes.
 - **Relay ciego:** incluso cuando la conexion pasa por `RELAY`, el servidor VPS solo reenvia paquetes cifrados (`VKR1`) y no puede ver tu pantalla ni tus teclas.

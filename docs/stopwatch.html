@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cronometro VikingoStream</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0E1015;color:#fff;font-family:system-ui;min-height:100vh;display:grid;place-items:center;text-align:center}main{width:min(95vw,1200px)}#clock{font:700 clamp(3rem,13vw,12rem)/1.2 monospace;font-variant-numeric:tabular-nums}#frame{font:700 clamp(1.3rem,4vw,3rem) monospace;color:#82b6ff}.bar{display:flex;gap:8px;margin:28px auto;max-width:980px}.bar span{height:clamp(45px,10vh,110px);flex:1;background:#172233;border:2px solid #55749e}.bar span.on{background:#2F81F7;border-color:#fff}button{background:#22354c;color:#fff;border:1px solid #79a8dd;border-radius:8px;padding:12px 20px;margin:5px;font-size:1rem}#stats{font:1.1rem monospace;color:#b9cbe4}
+</style><main><h1>Cronometro glass-to-glass</h1><div id="clock">00:00.000</div><div id="frame">Frame #0</div><div class="bar" id="bar" aria-hidden="true"></div><p id="stats">FPS: -- | Hz estimados: --</p><button id="toggle">Iniciar</button><button id="reset">Reiniciar</button><button id="full">Pantalla completa</button></main>
+<script>
+const clock=document.getElementById('clock'), frame=document.getElementById('frame'), bar=document.getElementById('bar'), stats=document.getElementById('stats'), toggle=document.getElementById('toggle');
+const blocks=Array.from({length:10},()=>bar.appendChild(document.createElement('span')));
+let running=false, start=0, elapsed=0, count=0, previous=0, intervals=[];
+const pad=(n,w)=>String(n).padStart(w,'0');
+function draw(ms){ms=Math.floor(ms);clock.textContent=pad(Math.floor(ms/60000),2)+':'+pad(Math.floor(ms/1000)%60,2)+'.'+pad(ms%1000,3);frame.textContent='Frame #'+count;blocks.forEach((b,i)=>b.classList.toggle('on',i===count%10));}
+function tick(now){
+ if(previous && now>previous){intervals.push(now-previous);if(intervals.length>120)intervals.shift();if(intervals.length>=10){const sorted=intervals.slice().sort((a,b)=>a-b);const fps=1000/(intervals.reduce((a,b)=>a+b,0)/intervals.length);const hz=1000/sorted[Math.floor(sorted.length/2)];stats.textContent='FPS: '+fps.toFixed(1)+' | Hz estimados (rAF): '+hz.toFixed(1);}}
+ previous=now;if(running){count++;draw(elapsed+now-start);}requestAnimationFrame(tick);
+}
+toggle.onclick=()=>{if(running){elapsed+=performance.now()-start;running=false;toggle.textContent='Iniciar';draw(elapsed);}else{start=performance.now();running=true;toggle.textContent='Pausar';}};
+document.getElementById('reset').onclick=()=>{elapsed=0;start=performance.now();count=0;draw(0);};
+document.getElementById('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{alert('Pantalla completa no disponible');}};
+draw(0);requestAnimationFrame(tick);
+</script></html>

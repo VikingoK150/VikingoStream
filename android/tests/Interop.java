@@ -14,6 +14,7 @@ public class Interop {
         ConnectionProfile p=new ConnectionProfile(Json.object("name","Prueba Java","host_id","android-test","vps","127.0.0.1:39810","vps_secret","android-test-secret","token","android-test-token","bitrate",18));check(ConnectionProfile.parse(p.link()).json().equals(p.json()),"Profile");
         ReliableChannel a=new ReliableChannel(),b=new ReliableChannel();byte[] control=Wire.control(11,new byte[65536]);a.enqueue(control);List<byte[]> packets=a.poll(0),messages=new ArrayList<>();for(int i=1;i<packets.size();i++)b.receive(packets.get(i),messages);for(byte[] packet:a.poll(41))for(byte[] ack:b.receive(packet,messages))a.receive(ack,new ArrayList<>());check(messages.size()==1&&Arrays.equals(messages.get(0),control)&&a.idle(),"Reliable");
         System.out.println("PROTO: RFC7748 X25519, HKDF/ChaCha authenticated + replay rejected, UDP, ControlReliable fragmentation/retry, H264/HEVC, Profile PASS");
+        if (Arrays.asList(args).contains("--protocol-only")) return;
         CloudClient cloud=new CloudClient("http://127.0.0.1:39820");
         String email="android-"+System.currentTimeMillis()+"@example.org";
         cloud.token=Json.str(cloud.request("POST","auth/register",Json.object("email",email,"password","android-test-password","display_name","Android Test")),"token");
