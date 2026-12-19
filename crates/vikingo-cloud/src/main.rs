@@ -180,7 +180,7 @@ impl App {
         ip: IpAddr,
     ) -> ApiResult {
         if method == Method::GET && path == "/health" {
-            return Ok(json!({"ok":true,"version":"2.2.1"}));
+            return Ok(json!({"ok":true,"version":"2.5.0"}));
         }
         let route = path.strip_prefix("/api/v1/").ok_or_else(missing)?;
         let parts: Vec<_> = route.split('/').collect();
@@ -592,7 +592,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = App::new(Connection::open(path)?, vps, secret)?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     println!(
-        "[cloud] listening on {} version=2.2.0",
+        "[cloud] listening on {} version=2.5.0",
         listener.local_addr()?
     );
     let router = Router::new().fallback(any(http)).with_state(app);

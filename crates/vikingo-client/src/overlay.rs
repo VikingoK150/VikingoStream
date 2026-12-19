@@ -206,7 +206,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             SelectObject(dc, HGDIOBJ(font.0));
                             SetTextColor(
                                 dc,
-                                if index == 0 || state.kind == Kind::Hud && index == 1 {
+                                if state.kind == Kind::Hud && index == 0 && line.contains("[BUENA]")
+                                {
+                                    color(74, 222, 128)
+                                } else if state.kind == Kind::Hud
+                                    && index == 0
+                                    && line.contains("[MEDIA]")
+                                {
+                                    color(250, 204, 21)
+                                } else if state.kind == Kind::Hud
+                                    && index == 0
+                                    && line.contains("[DEBIL]")
+                                {
+                                    color(248, 113, 113)
+                                } else if index == 0 || state.kind == Kind::Hud && index == 1 {
                                     color(56, 189, 248)
                                 } else {
                                     color(248, 250, 252)
@@ -320,7 +333,7 @@ impl Overlays {
                 ),
                 active && self.help_visible,
             );
-            let hud_w = scale(555).min(w.saturating_sub(scale(20))).max(1);
+            let hud_w = scale(680).min(w.saturating_sub(scale(20))).max(1);
             let hud_h = scale(67);
             if self.hud_visible {
                 self.hud.text(format!(

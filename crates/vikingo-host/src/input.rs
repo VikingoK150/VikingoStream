@@ -1,4 +1,10 @@
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{LazyLock, Mutex},
+};
+static KEYS: LazyLock<Mutex<HashMap<(u16, bool), usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static BUTTONS: LazyLock<Mutex<HashMap<u8, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 use vikingo_proto::input::InputState;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 #[derive(Default)]
@@ -14,6 +20,27 @@ impl Injector {
         injector
     }
     pub fn key(&mut self, scan: u16, extended: bool, pressed: bool) {
+        let key = (scan, extended);
+        let mut keys = KEYS.lock().unwrap();
+        if pressed {
+            if self.keys.insert(key) {
+                let count = keys.entry(key).or_default();
+                *count += 1;
+                if *count > 1 {
+                    return;
+                }
+            }
+        } else if self.keys.remove(&key) {
+            if let Some(count) = keys.get_mut(&key) {
+                *count -= 1;
+                if *count > 0 {
+                    return;
+                }
+                keys.remove(&key);
+            }
+        } else {
+            return;
+        }
         let mut flags = KEYEVENTF_SCANCODE;
         if extended {
             flags |= KEYEVENTF_EXTENDEDKEY;
@@ -32,13 +59,7 @@ impl Injector {
             },
         };
         unsafe {
-            if SendInput(&[input], std::mem::size_of::<INPUT>() as i32) > 0 {
-                if pressed {
-                    self.keys.insert((scan, extended));
-                } else {
-                    self.keys.remove(&(scan, extended));
-                }
-            }
+            let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
         }
     }
     fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) {
@@ -107,20 +128,37 @@ impl Injector {
                     4 => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
                     _ => return,
                 };
-                Self::mouse(if pressed { down } else { up }, 0, 0, data);
+                let mut buttons = BUTTONS.lock().unwrap();
                 if pressed {
-                    self.buttons.insert(button);
+                    if self.buttons.insert(button) {
+                        let count = buttons.entry(button).or_default();
+                        *count += 1;
+                        if *count > 1 {
+                            return;
+                        }
+                    } else {
+                        return;
+                    }
+                } else if self.buttons.remove(&button) {
+                    if let Some(count) = buttons.get_mut(&button) {
+                        *count -= 1;
+                        if *count > 0 {
+                            return;
+                        }
+                        buttons.remove(&button);
+                    }
                 } else {
-                    self.buttons.remove(&button);
+                    return;
                 }
+                Self::mouse(if pressed { down } else { up }, 0, 0, data);
             }
         }
     }
     pub fn release(&mut self) {
-        for (scan, extended) in std::mem::take(&mut self.keys) {
+        for (scan, extended) in self.keys.clone() {
             self.key(scan, extended, false);
         }
-        for button in std::mem::take(&mut self.buttons) {
+        for button in self.buttons.clone() {
             self.input(InputState::MouseBtn {
                 button,
                 pressed: false,

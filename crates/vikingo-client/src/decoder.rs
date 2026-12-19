@@ -25,6 +25,8 @@ pub struct DecodedFrame {
 pub struct Decoder {
     transform: Option<IMFTransform>,
     manager: Option<IMFDXGIDeviceManager>,
+    events: Option<IMFMediaEventGenerator>,
+    ready: usize,
     uninitialize: bool,
     timestamp: i64,
     duration: i64,
@@ -36,14 +38,23 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(width: u32, height: u32, fps: u32, device: Option<ID3D11Device>) -> Result<Self> {
         if let Some(device) = device {
-            match Self::initialize(width, height, fps, Some(device)) {
+            match Self::initialize(width, height, fps, Some(device), 0) {
                 Ok(decoder) => return Ok(decoder),
                 Err(error) => eprintln!("[client] D3D11 decoder unavailable: {error}"),
             }
         }
-        Self::initialize(width, height, fps, None)
+        Self::initialize(width, height, fps, None, 0)
     }
-    fn initialize(width: u32, height: u32, fps: u32, device: Option<ID3D11Device>) -> Result<Self> {
+    pub fn hevc(width: u32, height: u32, fps: u32, device: ID3D11Device) -> Result<Self> {
+        Self::initialize(width, height, fps, Some(device), 1)
+    }
+    fn initialize(
+        width: u32,
+        height: u32,
+        fps: u32,
+        device: Option<ID3D11Device>,
+        codec: u8,
+    ) -> Result<Self> {
         unsafe {
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             if hr != RPC_E_CHANGED_MODE {
@@ -59,6 +70,8 @@ impl Decoder {
             let mut decoder = Self {
                 transform: None,
                 manager: None,
+                events: None,
+                ready: 0,
                 uninitialize,
                 timestamp: 0,
                 duration: 10_000_000 / fps as i64,
@@ -67,11 +80,48 @@ impl Decoder {
                 surface_height: height,
                 stride: width,
             };
-            decoder.transform = Some(CoCreateInstance(
-                &CLSID_MSH264DecoderMFT,
-                None,
-                CLSCTX_INPROC_SERVER,
-            )?);
+            decoder.transform = Some(if codec == 1 {
+                let input = MFT_REGISTER_TYPE_INFO {
+                    guidMajorType: MFMediaType_Video,
+                    guidSubtype: MFVideoFormat_HEVC,
+                };
+                let mut activates: *mut Option<IMFActivate> = ptr::null_mut();
+                let mut count = 0;
+                MFTEnumEx(
+                    MFT_CATEGORY_VIDEO_DECODER,
+                    MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                    Some(&input),
+                    None,
+                    &mut activates,
+                    &mut count,
+                )?;
+                let mut selected = None;
+                for i in 0..count as usize {
+                    if let Some(activation) = ptr::read(activates.add(i)) {
+                        if selected.is_none() {
+                            selected = activation.ActivateObject::<IMFTransform>().ok();
+                        }
+                    }
+                }
+                CoTaskMemFree(Some(activates.cast()));
+                let transform = selected.ok_or_else(|| {
+                    Error::new(MF_E_TOPO_CODEC_NOT_FOUND, "HEVC hardware unavailable")
+                })?;
+                if transform
+                    .GetAttributes()?
+                    .GetUINT32(&MF_TRANSFORM_ASYNC)
+                    .unwrap_or(0)
+                    != 0
+                {
+                    transform
+                        .GetAttributes()?
+                        .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+                    decoder.events = Some(transform.cast()?);
+                }
+                transform
+            } else {
+                CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?
+            });
             if let Ok(api) = decoder.mft().cast::<ICodecAPI>() {
                 let value = VARIANT {
                     Anonymous: VARIANT_0 {
@@ -104,7 +154,14 @@ impl Decoder {
             }
             let input = MFCreateMediaType()?;
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            input.SetGUID(
+                &MF_MT_SUBTYPE,
+                if codec == 1 {
+                    &MFVideoFormat_HEVC
+                } else {
+                    &MFVideoFormat_H264
+                },
+            )?;
             input.SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)?;
             input.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1)?;
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
@@ -178,6 +235,22 @@ impl Decoder {
             sample.SetSampleTime(self.timestamp)?;
             sample.SetSampleDuration(self.duration)?;
             self.timestamp += self.duration;
+            if self.events.is_some() {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+                let mut latest = None;
+                while self.ready == 0 {
+                    latest = self.poll_events()?.or(latest);
+                    if std::time::Instant::now() > deadline {
+                        return Err(Error::new(E_FAIL, "HEVC decoder input timeout"));
+                    }
+                    if self.ready == 0 {
+                        std::thread::yield_now();
+                    }
+                }
+                self.mft().ProcessInput(0, &sample, 0)?;
+                self.ready -= 1;
+                return Ok(self.poll_events()?.or(latest));
+            }
             let mut latest = None;
             match self.mft().ProcessInput(0, &sample, 0) {
                 Err(e) if e.code() == MF_E_NOTACCEPTING => {
@@ -187,6 +260,28 @@ impl Decoder {
                 result => result?,
             }
             Ok(self.drain()?.or(latest))
+        }
+    }
+    fn poll_events(&mut self) -> Result<Option<DecodedFrame>> {
+        let events = self.events.clone().unwrap();
+        let mut latest = None;
+        unsafe {
+            loop {
+                match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                    Ok(event) => {
+                        event.GetStatus()?.ok()?;
+                        match event.GetType()? {
+                            ty if ty == METransformNeedInput.0 as u32 => self.ready += 1,
+                            ty if ty == METransformHaveOutput.0 as u32 => {
+                                latest = self.drain()?.or(latest)
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(latest),
+                    Err(e) => return Err(e),
+                }
+            }
         }
     }
     fn drain(&mut self) -> Result<Option<DecodedFrame>> {
@@ -246,6 +341,9 @@ impl Decoder {
                         stride: self.stride,
                         nv12: Vec::new(),
                     });
+                    if self.events.is_some() {
+                        return Ok(latest);
+                    }
                     continue;
                 }
                 let buffer = sample.ConvertToContiguousBuffer()?;

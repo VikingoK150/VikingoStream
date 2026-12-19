@@ -99,7 +99,7 @@ fn http(
         let headers: Vec<u16> = headers.encode_utf16().collect();
         unsafe {
             let session = Handle::check(WinHttpOpen(
-                w!("VikingoStream/2.2"),
+                w!("VikingoStream/2.5"),
                 WINHTTP_ACCESS_TYPE_NO_PROXY,
                 PCWSTR::null(),
                 PCWSTR::null(),
@@ -300,12 +300,24 @@ fn session_file(dir: &std::path::Path) -> PathBuf {
     }
     unified
 }
+fn safe_host_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 pub struct CloudUi {
     file: Option<PathBuf>,
     url: String,
     token: Option<String>,
     user: Option<Value>,
     hosts: Vec<Value>,
+    hosts_loaded: bool,
+    pub last_notice: Option<String>,
     codes: Vec<Value>,
     requests: Vec<Value>,
     error: String,
@@ -332,6 +344,9 @@ impl CloudUi {
             .map(PathBuf::from)
             .map(|p| p.join("VikingoStream"))
             .map(|dir| session_file(&dir));
+        Self::with_file(file)
+    }
+    fn with_file(file: Option<PathBuf>) -> Self {
         let saved = file
             .as_ref()
             .and_then(|file| fs::read(file).ok())
@@ -378,6 +393,8 @@ impl CloudUi {
             token,
             user: None,
             hosts: vec![],
+            hosts_loaded: false,
+            last_notice: None,
             codes: vec![],
             requests: vec![],
             error: String::new(),
@@ -403,9 +420,8 @@ impl CloudUi {
         }
         ui
     }
-    pub fn switch_role(&mut self, host: bool) {
+    pub fn switch_role(&mut self, _host: bool) {
         self.next_refresh = Instant::now();
-        self.sync_needed = host;
         self.join_seq += 1;
         self.join = None;
         self.join_state.clear();
@@ -467,11 +483,18 @@ impl CloudUi {
         }
     }
     pub fn state(&self) -> Value {
-        let hosts:Vec<_>=self.hosts.iter().map(|h|json!({"host_id":h["host_id"],"display_name":h["display_name"],"online":h["online"],"fps":h["profile"]["fps"],"bitrate":h["profile"]["bitrate"]})).collect();
-        json!({"url":self.url,"user":self.user,"has_session":self.token.is_some(),"hosts":hosts,"codes":self.codes,"requests":self.requests,"error":self.error,"join_status":self.join_state,"join_host":self.join.as_ref().and_then(|v|v["host_name"].as_str()),"busy":self.inflight!=0})
+        let hosts:Vec<_>=self.hosts.iter().map(|h|json!({"host_id":h["host_id"],"display_name":h["display_name"],"online":h["online"],"fps":h["profile"]["fps"],"bitrate":h["profile"]["bitrate"],"resolution":h["profile"]["resolution"]})).collect();
+        json!({"url":self.url,"user":self.user,"has_session":self.token.is_some(),"hosts":hosts,"codes":self.codes,"requests":self.requests,"error":self.error,"join_status":self.join_state,"join_host":self.join.as_ref().and_then(|v|v["host_name"].as_str()),"busy":self.inflight!=0,"hostsLoaded":self.hosts_loaded})
     }
-    pub fn profile(&self, index: usize) -> Result<ConnectionProfile, String> {
-        let item = self.hosts.get(index).ok_or("Host cloud no disponible.")?;
+    pub fn profile(&self, index: usize, id: Option<&str>) -> Result<ConnectionProfile, String> {
+        let item = match id {
+            Some(id) => self
+                .hosts
+                .iter()
+                .find(|host| host["host_id"].as_str() == Some(id)),
+            None => self.hosts.get(index),
+        }
+        .ok_or("Host cloud no disponible.")?;
         serde_json::from_value::<ConnectionProfile>(item["profile"].clone())
             .map_err(|e| e.to_string())?
             .validated()
@@ -483,6 +506,9 @@ impl CloudUi {
         self.default_vps.clear();
         self.default_vps_secret.clear();
         self.hosts.clear();
+        self.hosts_loaded = false;
+        self.sync_needed = false;
+        self.last_online = false;
         self.codes.clear();
         self.requests.clear();
         self.join = None;
@@ -497,7 +523,7 @@ impl CloudUi {
         }
     }
     pub fn delete_host(&mut self, id: &str) {
-        if self.protected_action().is_ok() {
+        if self.protected_action().is_ok() && safe_host_id(id) {
             self.job(
                 "delete_host",
                 "DELETE",
@@ -558,7 +584,8 @@ impl CloudUi {
             "cloud_delete_host" => {
                 self.protected_action()?;
                 let id = get("host_id");
-                if host_id.is_some()
+                if !safe_host_id(id)
+                    || host_id.is_some()
                     || !self.hosts.iter().any(|h| h["host_id"].as_str() == Some(id))
                 {
                     return Err("Equipo no disponible.".into());
@@ -568,7 +595,6 @@ impl CloudUi {
             "cloud_refresh" => {
                 self.protected_action()?;
                 if let Some(id) = host_id {
-                    self.sync_needed = true;
                     self.job(
                         "codes",
                         "GET",
@@ -647,6 +673,7 @@ impl CloudUi {
         host: Option<&ConnectionProfile>,
         online: bool,
     ) -> (bool, Option<(ConnectionProfile, bool)>) {
+        let previous_inflight = self.inflight;
         let mut dirty = false;
         let mut connect = None;
         while let Ok(reply) = self.rx.try_recv() {
@@ -674,31 +701,43 @@ impl CloudUi {
                     }
                     match reply.tag {
                         "auth" => {
+                            self.last_notice = Some(
+                                if reply.path.ends_with("/register") {
+                                    "Cuenta creada. Sesión iniciada."
+                                } else {
+                                    "Sesión iniciada."
+                                }
+                                .into(),
+                            );
                             self.token = value["token"].as_str().map(str::to_owned);
                             self.user = Some(value["user"].clone());
                             if let Err(error) = self.save() {
                                 self.error = error;
                             }
-                            self.sync_needed = host.is_some();
+                            self.sync_needed |= online;
                             self.next_refresh = Instant::now();
                         }
                         "me" => {
                             self.user = Some(value["user"].clone());
-                            self.sync_needed = host.is_some();
+                            self.sync_needed |= online;
                             self.next_refresh = Instant::now();
                         }
                         "logout" => {
                             self.reset();
+                            self.last_notice = Some("Sesión cerrada.".into());
                             if let Err(e) = self.save() {
                                 self.error = e;
                             }
                         }
                         "hosts" => {
-                            self.hosts = value["hosts"].as_array().cloned().unwrap_or_default()
+                            self.hosts = value["hosts"].as_array().cloned().unwrap_or_default();
+                            self.hosts_loaded = true;
                         }
                         "delete_host" => {
                             let id = reply.path.strip_prefix("/api/v1/hosts/").unwrap_or("");
                             self.hosts.retain(|h| h["host_id"].as_str() != Some(id));
+                            self.sync_needed = false;
+                            self.last_notice = Some("Equipo eliminado de tu cuenta.".into());
                             self.next_refresh = Instant::now();
                         }
                         "publish" => {
@@ -709,6 +748,15 @@ impl CloudUi {
                             self.codes = value["codes"].as_array().cloned().unwrap_or_default()
                         }
                         "code" => {
+                            if let Some(profile) = host {
+                                self.job(
+                                    "codes",
+                                    "GET",
+                                    format!("/api/v1/hosts/{}/codes", profile.host_id),
+                                    None,
+                                    true,
+                                );
+                            }
                             self.next_refresh = Instant::now();
                         }
                         "requests" => {
@@ -807,7 +855,7 @@ impl CloudUi {
                             None,
                             true,
                         );
-                    } else if now >= self.next_refresh {
+                    } else if online && now >= self.next_refresh {
                         self.next_refresh = now + Duration::from_secs(10);
                         self.job(
                             "codes",
@@ -818,7 +866,7 @@ impl CloudUi {
                         );
                     }
                 } else if now >= self.next_refresh {
-                    self.next_refresh = now + Duration::from_secs(2);
+                    self.next_refresh = now + Duration::from_secs(15);
                     self.job("hosts", "GET", "/api/v1/hosts".into(), None, true);
                 }
             }
@@ -834,7 +882,7 @@ impl CloudUi {
                 }
             }
         }
-        (dirty, connect)
+        (dirty || previous_inflight != self.inflight, connect)
     }
 }
 
@@ -892,4 +940,179 @@ fn migrates_dpapi_session_once() {
     fs::write(&legacy, b"changed").unwrap();
     assert_eq!(fs::read(session_file(&dir)).unwrap(), bytes);
     fs::remove_dir_all(dir).unwrap();
+}
+
+pub fn newer_version(local: &str, remote: &str) -> bool {
+    fn triple(text: &str) -> Option<(u32, u32, u32)> {
+        let text = text.strip_prefix('v').unwrap_or(text).split('+').next()?;
+        if text.contains('-') {
+            return None;
+        }
+        let mut parts = text.split('.');
+        let version = (
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        );
+        if parts.next().is_some() {
+            None
+        } else {
+            Some(version)
+        }
+    }
+    matches!((triple(local),triple(remote)),(Some(a),Some(b)) if b>a)
+}
+pub fn check_release() -> std::sync::mpsc::Receiver<Option<(String, String)>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let release = http(
+            "https://api.github.com",
+            None,
+            "GET",
+            "/repos/VikingoK150/VikingoStream/releases/latest",
+            None,
+        )
+        .ok()
+        .and_then(|value| {
+            let tag = value["tag_name"].as_str()?;
+            let url = value["html_url"].as_str()?;
+            (newer_version("2.5.0", tag)
+                && url.starts_with("https://github.com/VikingoK150/VikingoStream/releases/tag/"))
+            .then(|| (tag.to_string(), url.to_string()))
+        });
+        let _ = tx.send(release);
+    });
+    rx
+}
+#[test]
+fn release_version_order() {
+    assert!(newer_version("v2.5.0", "v2.6.0"));
+    assert!(!newer_version("v2.5.0", "v2.5.0"));
+    assert!(!newer_version("2.5.0", "2.4.9"));
+}
+
+#[test]
+fn delete_host_loopback_does_not_republish_on_role_switch() {
+    use std::{
+        net::TcpListener,
+        process::{Command, Stdio},
+    };
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let executable = root.join("target/release/vikingo-cloud.exe");
+    assert!(
+        executable.is_file(),
+        "Build vikingo-cloud --release before this integration test"
+    );
+    let dir = std::env::temp_dir().join(format!("vikingo-delete-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let bind = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = bind.local_addr().unwrap().to_string();
+    drop(bind);
+    let _server = Server(
+        Command::new(executable)
+            .args(["--bind", &address, "--db"])
+            .arg(dir.join("cloud.sqlite"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut ui = CloudUi::with_file(Some(dir.join("session.json")));
+    ui.url = format!("http://{address}");
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(&address).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let auth = http(
+        &ui.url,
+        None,
+        "POST",
+        "/api/v1/auth/register",
+        Some(&json!({
+            "email":"delete@example.test","password":"local-test-password","display_name":"Test"
+        })),
+    )
+    .unwrap_or_else(|e| panic!("{}", e.message));
+    ui.token = Some(auth["token"].as_str().unwrap().into());
+    ui.user = Some(auth["user"].clone());
+    let profile = ConnectionProfile {
+        host_id: "pc.test".into(),
+        token: "local-test-psk".into(),
+        ..Default::default()
+    };
+    http(
+        &ui.url,
+        ui.token.as_deref(),
+        "PUT",
+        "/api/v1/hosts",
+        Some(&json!({"profile":profile,"online":false})),
+    )
+    .unwrap_or_else(|e| panic!("{}", e.message));
+    let wait = |ui: &mut CloudUi, host: Option<&ConnectionProfile>| {
+        for _ in 0..300 {
+            ui.tick(host, false);
+            if ui.inflight == 0 {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("Cloud operation timed out");
+    };
+    wait(&mut ui, None);
+    assert_eq!(ui.hosts.len(), 1);
+    ui.action("cloud_delete_host", &json!({"host_id":"pc.test"}), None)
+        .unwrap();
+    wait(&mut ui, None);
+    assert!(ui.hosts.is_empty());
+    let database = rusqlite::Connection::open(dir.join("cloud.sqlite")).unwrap();
+    let count: i64 = database
+        .query_row(
+            "SELECT COUNT(*) FROM cloud_hosts WHERE host_id = ?1",
+            ["pc.test"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(database);
+    assert_eq!(
+        ui.last_notice.as_deref(),
+        Some("Equipo eliminado de tu cuenta.")
+    );
+    ui.switch_role(true);
+    wait(&mut ui, Some(&profile));
+    assert!(!ui.sync_needed);
+    let list = http(&ui.url, ui.token.as_deref(), "GET", "/api/v1/hosts", None)
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(list["hosts"], json!([]));
+    let database = rusqlite::Connection::open(dir.join("cloud.sqlite")).unwrap();
+    let count: i64 = database
+        .query_row(
+            "SELECT COUNT(*) FROM cloud_hosts WHERE host_id = ?1",
+            ["pc.test"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(database);
+    drop(_server);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn validates_host_id_path_segment() {
+    for id in ["pc.test", "PC-1", "pc_local"] {
+        assert!(safe_host_id(id));
+    }
+    for id in ["", ".", "..", "pc/other", "pc?foo", "pc%2Fother", "pc#bar"] {
+        assert!(!safe_host_id(id));
+    }
 }

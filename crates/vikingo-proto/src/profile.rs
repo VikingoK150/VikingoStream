@@ -50,6 +50,8 @@ pub struct ConnectionProfile {
     pub host_id: String,
     pub vps_secret: String,
     pub token: String,
+    pub resolution: String,
+    pub codec: String,
     pub fps: u8,
     pub bitrate: u8,
     pub vsync: bool,
@@ -73,6 +75,8 @@ impl Default for ConnectionProfile {
             host_id: String::new(),
             vps_secret: String::new(),
             token: "vikingo-lan".into(),
+            resolution: "1080p".into(),
+            codec: "h264".into(),
             fps: 60,
             bitrate: 35,
             vsync: true,
@@ -87,6 +91,20 @@ impl Default for ConnectionProfile {
             mic_device: String::new(),
         }
     }
+}
+pub fn quality_presets() -> [(&'static str, ConnectionProfile); 3] {
+    let make = |resolution: &str, bitrate: u8, adaptive: bool, min_bitrate: u8| ConnectionProfile {
+        resolution: resolution.into(),
+        bitrate,
+        adaptive,
+        min_bitrate,
+        ..Default::default()
+    };
+    [
+        ("LAN Ultra", make("1080p", 35, false, 35)),
+        ("Wi-Fi Remoto", make("1080p", 18, false, 18)),
+        ("Datos Móviles 4G", make("720p", 8, true, 5)),
+    ]
 }
 impl ConnectionProfile {
     pub fn validated(mut self) -> Result<Self, String> {
@@ -104,7 +122,9 @@ impl ConnectionProfile {
             return Err("Token, secreto o ID inválido.".into());
         }
         if self.lan_port == 0
-            || self.fps == 0
+            || !matches!(self.fps, 30 | 60 | 120)
+            || !matches!(self.resolution.as_str(), "1080p" | "720p")
+            || !matches!(self.codec.as_str(), "h264" | "hevc")
             || self.bitrate == 0
             || self.adaptive && (self.min_bitrate == 0 || self.min_bitrate > self.bitrate)
         {
@@ -212,4 +232,66 @@ mod tests {
         assert_eq!(ConnectionProfile::from_link(&link).unwrap(), profile);
         assert!(ConnectionProfile::from_link("vikingo://v1/invalid").is_err());
     }
+}
+
+#[test]
+fn old_profile_and_quality_modes() {
+    let p: ConnectionProfile = serde_json::from_str("{}").unwrap();
+    assert_eq!(p.resolution, "1080p");
+    assert_eq!(p.codec, "h264");
+    assert_eq!(p.fps, 60);
+    assert!(!p.adaptive);
+    let mobile = ConnectionProfile {
+        resolution: "720p".into(),
+        bitrate: 8,
+        min_bitrate: 5,
+        adaptive: true,
+        ..p.clone()
+    };
+    assert!(mobile.validated().is_ok());
+    assert!(ConnectionProfile {
+        fps: 120,
+        ..p.clone()
+    }
+    .validated()
+    .is_ok());
+    assert!(ConnectionProfile { fps: 90, ..p }.validated().is_err());
+}
+
+#[test]
+fn quality_presets_match_product() {
+    let presets = quality_presets();
+    for (_, p) in &presets {
+        assert_eq!(p.fps, 60);
+        assert_eq!(p.codec, "h264");
+        assert!(p.clone().validated().is_ok());
+    }
+    assert_eq!(
+        (
+            presets[0].0,
+            presets[0].1.resolution.as_str(),
+            presets[0].1.bitrate,
+            presets[0].1.adaptive
+        ),
+        ("LAN Ultra", "1080p", 35, false)
+    );
+    assert_eq!(
+        (
+            presets[1].0,
+            presets[1].1.resolution.as_str(),
+            presets[1].1.bitrate,
+            presets[1].1.adaptive
+        ),
+        ("Wi-Fi Remoto", "1080p", 18, false)
+    );
+    assert_eq!(
+        (
+            presets[2].0,
+            presets[2].1.resolution.as_str(),
+            presets[2].1.bitrate,
+            presets[2].1.adaptive,
+            presets[2].1.min_bitrate
+        ),
+        ("Datos Móviles 4G", "720p", 8, true, 5)
+    );
 }

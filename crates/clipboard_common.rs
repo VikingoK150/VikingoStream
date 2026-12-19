@@ -17,13 +17,22 @@ use windows::{
     },
 };
 const CF_UNICODETEXT: u32 = 13;
+pub type ClipboardWriters = Arc<Mutex<Vec<(u32, Arc<Mutex<TcpStream>>)>>>;
 pub struct ClipboardSession {
     pub incoming: mpsc::Sender<String>,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl ClipboardSession {
+    #[allow(dead_code)]
     pub fn start(writer: Arc<Mutex<TcpStream>>) -> Self {
+        Self::start_with(Arc::new(Mutex::new(vec![(0, writer)])), false)
+    }
+    #[allow(dead_code)]
+    pub fn start_shared(writers: ClipboardWriters) -> Self {
+        Self::start_with(writers, true)
+    }
+    fn start_with(writers: ClipboardWriters, broadcast_incoming: bool) -> Self {
         let (incoming, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -47,6 +56,15 @@ impl ClipboardSession {
             ) else {
                 return;
             };
+            let broadcast = |value: &str| {
+                let targets = writers.lock().unwrap().clone();
+                for (_, writer) in targets {
+                    let _ = (ControlMsg::ClipboardText {
+                        text: value.to_owned(),
+                    })
+                    .write_to(&mut *writer.lock().unwrap());
+                }
+            };
             let mut last = read();
             let mut sequence = GetClipboardSequenceNumber();
             let mut pending = None;
@@ -56,6 +74,9 @@ impl ClipboardSession {
                 }
                 if let Some(value) = pending.as_ref() {
                     if last.as_ref() == Some(value) || write(owner, value) {
+                        if broadcast_incoming && last.as_ref() != Some(value) {
+                            broadcast(value);
+                        }
                         last = pending.take();
                         sequence = GetClipboardSequenceNumber();
                     }
@@ -63,14 +84,7 @@ impl ClipboardSession {
                     if let Some(value) = read() {
                         sequence = GetClipboardSequenceNumber();
                         if last.as_ref() != Some(&value) {
-                            if (ControlMsg::ClipboardText {
-                                text: value.clone(),
-                            })
-                            .write_to(&mut *writer.lock().unwrap())
-                            .is_err()
-                            {
-                                break;
-                            }
+                            broadcast(&value);
                             last = Some(value);
                         }
                     }

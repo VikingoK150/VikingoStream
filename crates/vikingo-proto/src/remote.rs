@@ -358,6 +358,7 @@ pub fn connect(config: &Config, token: &str, ips: &[std::net::Ipv4Addr]) -> io::
             vps,
             &done,
             None,
+            None,
         ) {
             eprintln!("[client-vps] {e}")
         }
@@ -406,16 +407,24 @@ fn host_loop(
     let mut vps_error_reported = false;
     let mut last_public_addr: Option<SocketAddr> = None;
     let mut buffer = [0; 2048];
-    let mut matched = None;
-    let mut pending: Option<(
+    let mut matched = std::collections::HashMap::<u64, Instant>::new();
+    let mut sessions: Vec<(
+        Route,
+        mpsc::SyncSender<(Vec<u8>, SocketAddr)>,
+        thread::JoinHandle<()>,
+    )> = Vec::new();
+    let mut pending: Vec<(
         Vec<Route>,
         [u8; 32],
         [u8; 16],
         Vec<u8>,
         CipherState,
         Instant,
-    )> = None;
+    )> = Vec::new();
     loop {
+        sessions.retain(|(_, _, worker)| !worker.is_finished());
+        matched.retain(|_, seen| seen.elapsed() < Duration::from_secs(10));
+        pending.retain(|entry| entry.5.elapsed() < Duration::from_secs(4));
         if last.elapsed()
             >= if acknowledged {
                 Duration::from_secs(10)
@@ -470,10 +479,7 @@ fn host_loop(
                     peer_public_addr,
                     peer_lan_addrs,
                 }) => {
-                    if !matched.is_some_and(|(previous, _)| previous == relay_token) {
-                        pending = None;
-                    }
-                    matched = Some((relay_token, Instant::now()));
+                    matched.insert(relay_token, Instant::now());
                     for addr in peer_lan_addrs.into_iter().chain([peer_public_addr]) {
                         let _ = wire.send_to(b"VKH1\0", addr);
                     }
@@ -482,18 +488,20 @@ fn host_loop(
                 _ => {}
             }
         }
-        let Some((relay_token, seen)) = matched else {
-            continue;
-        };
-        if seen.elapsed() > Duration::from_secs(10) {
-            matched = None;
-            pending = None;
-            continue;
-        }
         let Some((wrapped, p)) = unwrap(&buffer[..n], src, config.vps) else {
             continue;
         };
-        if wrapped.is_some() && wrapped != Some(relay_token) {
+        if let Some((_, sender, _)) = sessions
+            .iter()
+            .find(|(route, _, _)| route.accepts(src, wrapped))
+        {
+            let _ = sender.try_send((buffer[..n].to_vec(), src));
+            continue;
+        }
+        if sessions.len() >= 4
+            || matched.is_empty()
+            || wrapped.is_some_and(|token| !matched.contains_key(&token))
+        {
             continue;
         }
         if let Some((mode, public, nonce)) = parse_key(p, 1) {
@@ -505,7 +513,10 @@ fn host_loop(
                 relay: wrapped,
                 mode,
             };
-            if let Some((routes, peer, old_nonce, resp, _, _)) = pending.as_mut() {
+            if let Some((routes, peer, old_nonce, resp, _, _)) = pending
+                .iter_mut()
+                .find(|e| e.0[0].mode == mode && e.1 == public && e.2 == nonce)
+            {
                 if routes[0].mode == mode && *peer == public && *old_nonce == nonce {
                     if !routes.contains(&route) && routes.len() < 32 {
                         routes.push(route);
@@ -522,53 +533,54 @@ fn host_loop(
             };
             let resp = response(&key, &mut cipher, mode)?;
             route.send(&wire, &resp)?;
-            pending = Some((vec![route], public, nonce, resp, cipher, Instant::now()));
+            if pending.len() < 16 {
+                pending.push((vec![route], public, nonce, resp, cipher, Instant::now()));
+            }
             continue;
         }
-        if let Some((routes, _, _, _, cipher, created)) = pending.as_mut() {
-            let Some(route) = routes
+        if let Some(index) = pending
+            .iter()
+            .position(|entry| entry.0.iter().any(|r| r.accepts(src, wrapped)))
+        {
+            let entry = &mut pending[index];
+            let route = entry
+                .0
                 .iter()
                 .copied()
-                .find(|route| route.accepts(src, wrapped))
-            else {
-                continue;
-            };
-            if created.elapsed() > Duration::from_secs(4) {
-                continue;
-            }
-            if cipher.open(p).is_ok_and(|plain| plain == probe(2)) {
-                let (_, _, _, _, mut cipher, _) = pending.take().unwrap();
+                .find(|r| r.accepts(src, wrapped))
+                .unwrap();
+            if entry.4.open(p).is_ok_and(|plain| plain == probe(2)) {
+                let (_, _, _, _, mut cipher, _) = pending.swap_remove(index);
                 send_encrypted(&wire, route, &mut cipher, &probe(3))?;
                 println!("[host-vps] transport={} e2e=true", route.label());
-                // The existing local TCP/UDP engine is reused behind the encrypted datagram transport.
-                let result = (|| -> io::Result<()> {
-                    let stream = TcpStream::connect_timeout(&backend, Duration::from_secs(2))?;
-                    let udp = socket()?;
-                    udp.connect(backend)?;
-                    let stop = AtomicBool::new(false);
-                    bridge_loop(
-                        &wire,
-                        route,
-                        cipher,
-                        stream,
-                        udp,
-                        Some(backend),
-                        None,
-                        config.vps,
-                        &stop,
-                        Some(&register),
-                    )
-                })();
-                if let Err(e) = result {
-                    eprintln!("[host-vps] session ended: {e}")
-                }
-                matched = None;
-                pending = None;
-                wire.set_nonblocking(false)?;
-                wire.set_read_timeout(Some(Duration::from_millis(30)))?;
-                awaiting_ack = false;
-                missed_acks = 0;
-                last = Instant::now() - Duration::from_secs(10);
+                let (sender, receiver) = mpsc::sync_channel(8192);
+                let wire = wire.try_clone()?;
+                let vps = config.vps;
+                let worker = thread::spawn(move || {
+                    let result = (|| -> io::Result<()> {
+                        let stream = TcpStream::connect_timeout(&backend, Duration::from_secs(2))?;
+                        let udp = socket()?;
+                        udp.connect(backend)?;
+                        let stop = AtomicBool::new(false);
+                        bridge_loop(
+                            &wire,
+                            route,
+                            cipher,
+                            stream,
+                            udp,
+                            Some(backend),
+                            None,
+                            vps,
+                            &stop,
+                            None,
+                            Some(receiver),
+                        )
+                    })();
+                    if let Err(e) = result {
+                        eprintln!("[host-vps] session ended: {e}");
+                    }
+                });
+                sessions.push((route, sender, worker));
             }
         }
     }
@@ -585,8 +597,11 @@ fn bridge_loop(
     vps: SocketAddr,
     stop: &AtomicBool,
     register: Option<&[u8]>,
+    incoming: Option<mpsc::Receiver<(Vec<u8>, SocketAddr)>>,
 ) -> io::Result<()> {
-    wire.set_nonblocking(true)?;
+    if incoming.is_none() {
+        wire.set_nonblocking(true)?;
+    }
     udp.set_nonblocking(true)?;
     tcp.set_nonblocking(false)?;
     tcp.set_nodelay(true)?;
@@ -657,7 +672,19 @@ fn bridge_loop(
                 }
             }
             for _ in 0..256 {
-                match wire.recv_from(&mut buffer) {
+                let received = if let Some(incoming) = incoming.as_ref() {
+                    match incoming.try_recv() {
+                        Ok((packet, src)) => {
+                            let n = packet.len();
+                            buffer[..n].copy_from_slice(&packet);
+                            Ok((n, src))
+                        }
+                        Err(_) => Err(io::ErrorKind::WouldBlock.into()),
+                    }
+                } else {
+                    wire.recv_from(&mut buffer)
+                };
+                match received {
                     Ok((n, src)) => {
                         let Some((wrapped, p)) = unwrap(&buffer[..n], src, vps) else {
                             continue;

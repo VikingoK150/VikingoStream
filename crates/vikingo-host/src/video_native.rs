@@ -2,7 +2,7 @@ use crate::video::FRAME_ID;
 use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
-    net::{SocketAddr, UdpSocket},
+    net::UdpSocket,
     ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -31,13 +31,22 @@ use windows::{
 };
 
 pub struct NativeStream {
+    pub codec: u8,
     stop: Arc<AtomicBool>,
     key: Arc<AtomicBool>,
     bitrate: Arc<std::sync::atomic::AtomicU8>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl NativeStream {
-    pub fn start(socket: Arc<UdpSocket>, addr: SocketAddr, fps: u8, bitrate: u8) -> Result<Self> {
+    pub fn start(
+        socket: Arc<UdpSocket>,
+        addr: crate::engine::Destinations,
+        fps: u8,
+        bitrate: u8,
+        width: u32,
+        height: u32,
+        codec: u8,
+    ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let key = Arc::new(AtomicBool::new(false));
         let stop_worker = stop.clone();
@@ -57,9 +66,17 @@ impl NativeStream {
                 CoUninitialize();
                 return;
             }
-            match Pipeline::new(fps, bitrate) {
+            let pipeline = Pipeline::new(fps, bitrate, width, height, codec).or_else(|error| {
+                if codec == 1 {
+                    eprintln!("[host-video] HEVC unavailable, fallback H.264: {error}");
+                    Pipeline::new(fps, bitrate, width, height, 0)
+                } else {
+                    Err(error)
+                }
+            });
+            match pipeline {
                 Ok(mut pipeline) => {
-                    let _ = tx.send(Ok(()));
+                    let _ = tx.send(Ok(pipeline.codec));
                     if let Err(error) =
                         pipeline.run(socket, addr, stop_worker, key_worker, bitrate_worker)
                     {
@@ -77,7 +94,8 @@ impl NativeStream {
             CoUninitialize();
         });
         match rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(codec)) => Ok(Self {
+                codec,
                 stop,
                 key,
                 bitrate: requested_bitrate,
@@ -302,6 +320,8 @@ impl VideoProcessorFallback {
         context: &ID3D11DeviceContext,
         width: u32,
         height: u32,
+        output_width: u32,
+        output_height: u32,
         fps: u8,
     ) -> Result<Self> {
         unsafe {
@@ -317,8 +337,8 @@ impl VideoProcessorFallback {
                 InputWidth: width,
                 InputHeight: height,
                 OutputFrameRate: rate,
-                OutputWidth: width,
-                OutputHeight: height,
+                OutputWidth: output_width,
+                OutputHeight: output_height,
                 Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
             };
             let enumerator = video_device.CreateVideoProcessorEnumerator(&description)?;
@@ -461,6 +481,7 @@ fn nv12_texture(
     }
 }
 struct Pipeline {
+    codec: u8,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     output: IDXGIOutput1,
@@ -480,7 +501,7 @@ struct Pipeline {
     time: i64,
 }
 impl Pipeline {
-    fn new(fps: u8, bitrate: u8) -> Result<Self> {
+    fn new(fps: u8, bitrate: u8, width: u32, height: u32, codec: u8) -> Result<Self> {
         unsafe {
             let outputs = active_outputs()?;
             let index = selected_index(&outputs)?;
@@ -509,8 +530,8 @@ impl Pipeline {
             let _ = multithread.SetMultithreadProtected(true);
             let duplication = output.DuplicateOutput(&device)?;
             let desc = duplication.GetDesc();
-            let width = desc.ModeDesc.Width;
-            let height = desc.ModeDesc.Height;
+            let source_width = desc.ModeDesc.Width;
+            let source_height = desc.ModeDesc.Height;
             if width % 2 != 0 || height % 2 != 0 {
                 return Err(Error::new(E_INVALIDARG, "NV12 requires even dimensions"));
             }
@@ -520,7 +541,11 @@ impl Pipeline {
             };
             let out = MFT_REGISTER_TYPE_INFO {
                 guidMajorType: MFMediaType_Video,
-                guidSubtype: MFVideoFormat_H264,
+                guidSubtype: if codec == 1 {
+                    MFVideoFormat_HEVC
+                } else {
+                    MFVideoFormat_H264
+                },
             };
             let mut found = None;
             let mut last_error = Error::new(MF_E_TOPO_CODEC_NOT_FOUND, "no H.264 encoder MFT");
@@ -529,6 +554,9 @@ impl Pipeline {
                 MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
                 MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
             ] {
+                if codec == 1 && !hardware {
+                    break;
+                }
                 let mut activates: *mut Option<IMFActivate> = ptr::null_mut();
                 let mut count = 0;
                 if let Err(e) = MFTEnumEx(
@@ -551,7 +579,8 @@ impl Pipeline {
                 }
                 CoTaskMemFree(Some(activates.cast()));
                 for activation in candidates {
-                    match Self::configure(&activation, &device, width, height, fps, bitrate) {
+                    match Self::configure(&activation, &device, width, height, fps, bitrate, codec)
+                    {
                         Ok(value) => {
                             found = Some(value);
                             break;
@@ -601,8 +630,15 @@ impl Pipeline {
                 }
                 Err(error) => {
                     eprintln!("[host-video] NV12 plane RTV unavailable: {error}");
-                    let processor =
-                        VideoProcessorFallback::new(&device, &context, width, height, fps)?;
+                    let processor = VideoProcessorFallback::new(
+                        &device,
+                        &context,
+                        source_width,
+                        source_height,
+                        width,
+                        height,
+                        fps,
+                    )?;
                     let pool = textures
                         .into_iter()
                         .map(|texture| {
@@ -615,6 +651,7 @@ impl Pipeline {
                 }
             };
             let pipeline = Self {
+                codec,
                 device,
                 context,
                 output,
@@ -643,6 +680,7 @@ impl Pipeline {
         height: u32,
         fps: u8,
         bitrate: u8,
+        codec: u8,
     ) -> Result<(
         IMFTransform,
         Option<IMFDXGIDeviceManager>,
@@ -712,9 +750,13 @@ impl Pipeline {
                 ty.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
                 Ok(ty)
             };
-            let output = make_type(&MFVideoFormat_H264)?;
+            let output = make_type(if codec == 1 {
+                &MFVideoFormat_HEVC
+            } else {
+                &MFVideoFormat_H264
+            })?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate as u32 * 1_000_000)?;
-            output.SetUINT32(&MF_MT_MPEG2_PROFILE, 100)?;
+            output.SetUINT32(&MF_MT_MPEG2_PROFILE, if codec == 1 { 1 } else { 100 })?;
             transform.SetOutputType(0, &output, 0)?;
             let input = make_type(&MFVideoFormat_NV12)?;
             transform.SetInputType(0, &input, 0)?;
@@ -869,8 +911,15 @@ impl Pipeline {
             let bytes = std::slice::from_raw_parts(data, len as usize).to_vec();
             buffer.Unlock()?;
             let mut frame = annex_b(&bytes)?;
-            let key = key || is_key(&frame);
-            if key && !has_sps(&frame) && !self.header.is_empty() {
+            let key = key || vikingo_proto::video::is_keyframe(&frame, self.codec);
+            if key
+                && !vikingo_proto::video::has_nal(
+                    &frame,
+                    self.codec,
+                    if self.codec == 1 { 33 } else { 7 },
+                )
+                && !self.header.is_empty()
+            {
                 let mut headers = annex_b(&self.header)?;
                 headers.extend(frame);
                 frame = headers;
@@ -881,7 +930,7 @@ impl Pipeline {
     fn run(
         &mut self,
         socket: Arc<UdpSocket>,
-        addr: SocketAddr,
+        addr: crate::engine::Destinations,
         stop: Arc<AtomicBool>,
         force: Arc<AtomicBool>,
         requested_bitrate: Arc<std::sync::atomic::AtomicU8>,
@@ -960,7 +1009,7 @@ impl Pipeline {
                     );
                     let pace = chunks.len() > 8;
                     for (index, packet) in chunks.iter().enumerate() {
-                        let _ = socket.send_to(packet, addr);
+                        let _ = crate::engine::fanout(&socket, packet, &addr);
                         if pace && index % 4 == 3 {
                             thread::yield_now();
                         }
@@ -1083,13 +1132,16 @@ fn annex_b(data: &[u8]) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
+#[cfg(test)]
 fn has_nal(data: &[u8], ty: u8) -> bool {
     data.windows(4)
         .any(|w| w[..3] == [0, 0, 1] && w[3] & 31 == ty)
 }
+#[cfg(test)]
 fn has_sps(data: &[u8]) -> bool {
     has_nal(data, 7)
 }
+#[cfg(test)]
 fn is_key(data: &[u8]) -> bool {
     has_nal(data, 5) || has_sps(data)
 }

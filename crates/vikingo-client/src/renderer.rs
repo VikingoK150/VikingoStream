@@ -461,7 +461,7 @@ impl Renderer {
             "Modo ventana"
         });
     }
-    fn notify(&mut self, text: &str) {
+    pub fn notify(&mut self, text: &str) {
         self.overlays.toast(text, Duration::from_millis(2200));
     }
     pub fn connected(&mut self, transport: &str, e2e: bool) {

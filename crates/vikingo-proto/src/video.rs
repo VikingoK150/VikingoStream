@@ -52,6 +52,25 @@ fn nal_positions(data: &[u8]) -> Vec<(usize, u8)> {
     }
     out
 }
+pub fn has_nal(data: &[u8], codec: u8, ty: u8) -> bool {
+    data.windows(4).any(|w| {
+        w[..3] == [0, 0, 1]
+            && if codec == 1 {
+                (w[3] >> 1) & 63 == ty
+            } else {
+                w[3] & 31 == ty
+            }
+    })
+}
+pub fn is_keyframe(data: &[u8], codec: u8) -> bool {
+    if codec == 1 {
+        [19, 20, 21, 32, 33, 34]
+            .iter()
+            .any(|&ty| has_nal(data, codec, ty))
+    } else {
+        has_nal(data, codec, 5) || has_nal(data, codec, 7)
+    }
+}
 pub fn split_frame_to_chunks(
     frame_id: u32,
     timestamp_us: u64,
@@ -246,4 +265,14 @@ mod tests {
         assert_eq!(r.frames_dropped, 0);
         assert_eq!(r.chunks_lost, 0);
     }
+}
+
+#[test]
+fn codec_keyframes() {
+    assert!(is_keyframe(&[0, 0, 1, 0x65], 0));
+    assert!(!is_keyframe(&[0, 0, 1, 0x61], 0));
+    for ty in [19, 20, 21, 32, 33, 34] {
+        assert!(is_keyframe(&[0, 0, 0, 1, ty << 1, 1], 1));
+    }
+    assert!(!is_keyframe(&[0, 0, 1, 2, 1], 1));
 }

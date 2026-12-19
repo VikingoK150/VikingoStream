@@ -125,6 +125,17 @@ pub enum ControlMsg {
         fps: u8,
         bitrate_mbps: u8,
     },
+    StartVideoCodec {
+        width: u16,
+        height: u16,
+        fps: u8,
+        bitrate_mbps: u8,
+        codec: u8,
+    },
+    VideoCodec {
+        codec: u8,
+    },
+    Kicked,
     StopVideo,
     RequestKeyframe,
     StartAudio {
@@ -201,6 +212,20 @@ impl ControlMsg {
                 payload.extend_from_slice(&height.to_le_bytes());
                 payload.extend_from_slice(&[*fps, *bitrate_mbps]);
             }
+            Self::StartVideoCodec {
+                width,
+                height,
+                fps,
+                bitrate_mbps,
+                codec,
+            } => {
+                payload.push(16);
+                payload.extend_from_slice(&width.to_le_bytes());
+                payload.extend_from_slice(&height.to_le_bytes());
+                payload.extend_from_slice(&[*fps, *bitrate_mbps, *codec]);
+            }
+            Self::VideoCodec { codec } => payload.extend_from_slice(&[17, *codec]),
+            Self::Kicked => payload.push(18),
             Self::StopVideo => payload.push(6),
             Self::RequestKeyframe => payload.push(7),
             Self::StartAudio {
@@ -339,6 +364,15 @@ impl ControlMsg {
                 io::ErrorKind::UnexpectedEof,
                 "truncated video request",
             )),
+            16 if buf.len() == 8 && buf[7] <= 1 => Ok(Self::StartVideoCodec {
+                width: u16::from_le_bytes([buf[1], buf[2]]),
+                height: u16::from_le_bytes([buf[3], buf[4]]),
+                fps: buf[5],
+                bitrate_mbps: buf[6],
+                codec: buf[7],
+            }),
+            17 if buf.len() == 2 && buf[1] <= 1 => Ok(Self::VideoCodec { codec: buf[1] }),
+            18 if buf.len() == 1 => Ok(Self::Kicked),
             6 => Ok(Self::StopVideo),
             7 => Ok(Self::RequestKeyframe),
             8 if buf.len() == 9 => Ok(Self::StartAudio {
@@ -439,6 +473,15 @@ mod tests {
             },
             ControlMsg::StopMic,
             ControlMsg::SetBitrate { bitrate_mbps: 35 },
+            ControlMsg::StartVideoCodec {
+                width: 1280,
+                height: 720,
+                fps: 120,
+                bitrate_mbps: 18,
+                codec: 1,
+            },
+            ControlMsg::VideoCodec { codec: 0 },
+            ControlMsg::Kicked,
             ControlMsg::CursorShape { kind: 3 },
             ControlMsg::StartVideo {
                 width: 1920,

@@ -1,5 +1,7 @@
 #[path = "cloud_ui.rs"]
 mod cloud_ui;
+#[path = "windows_product.rs"]
+mod windows_product;
 use crate::ui_common::{folder, local_ips, Session};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -13,7 +15,10 @@ use tao::{
     dpi::{LogicalSize, PhysicalPosition},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    platform::{run_return::EventLoopExtRunReturn, windows::WindowExtWindows},
+    platform::{
+        run_return::EventLoopExtRunReturn,
+        windows::{EventLoopBuilderExtWindows, WindowExtWindows},
+    },
     window::{Theme, WindowBuilder},
 };
 use vikingo_proto::{profile::ConnectionProfile, settings::Ini};
@@ -101,6 +106,8 @@ fn profile_from_ini(ini: &Ini, host: bool) -> ConnectionProfile {
         host_id: ini.get("host_id", "").into(),
         vps_secret: ini.get("vps_secret", "").into(),
         token: ini.get("token", &current.token).into(),
+        resolution: ini.get("resolution", "1080p").into(),
+        codec: ini.get("codec", "h264").into(),
         fps: ini.get("fps", "60").parse().unwrap_or(60),
         bitrate: ini.get("bitrate", "35").parse().unwrap_or(35),
         vsync: flag("vsync", true),
@@ -192,6 +199,10 @@ fn args_for(p: &ConnectionProfile, host: Option<&HostConfig>) -> Vec<String> {
             format!("{}:{}", p.lan_ip, p.lan_port),
             "--mode".into(),
             "video".into(),
+            "--resolution".into(),
+            p.resolution.clone(),
+            "--codec".into(),
+            p.codec.clone(),
             "--fps".into(),
             p.fps.to_string(),
             "--bitrate".into(),
@@ -318,6 +329,14 @@ fn notify(view: &WebView, kind: &str, text: &str) {
 #[derive(Deserialize)]
 struct Request {
     action: String,
+    #[serde(default)]
+    id: u32,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    input: bool,
+    #[serde(default)]
+    gamepad: bool,
     role: Option<Role>,
     #[serde(default)]
     profile: Option<ConnectionProfile>,
@@ -450,12 +469,20 @@ struct Launcher {
     logs: String,
     generated_link: String,
     cloud: cloud_ui::CloudUi,
+    updates: Option<std::sync::mpsc::Receiver<Option<(String, String)>>>,
+    release_url: Option<String>,
+    minimize_to_tray: bool,
+    client_snapshot: Option<Value>,
 }
 impl Launcher {
     fn state(&self) -> Value {
         let common = json!({"role":self.role,"monitors":self.monitors,"microphones":if self.role == Role::Host { &self.mic_outputs } else { &self.mic_inputs },"ips":self.ips,
             "running":self.running.is_some(),"status":self.status,"tone":self.tone,"vigem":self.vigem_ready,"logs":self.logs,"cloud":self.cloud.state()});
         let mut data = common;
+        data["minimize_to_tray"] = json!(self.minimize_to_tray);
+        data["startup"] = json!(windows_product::startup_enabled());
+        data["associated"] = json!(windows_product::associated());
+        data["quality_presets"]=json!(vikingo_proto::profile::quality_presets().map(|(name,profile)|json!({"name":name,"resolution":profile.resolution,"codec":profile.codec,"fps":profile.fps,"bitrate":profile.bitrate,"adaptive":profile.adaptive,"min_bitrate":profile.min_bitrate})));
         if let Some(host) = &self.host {
             data["profile"] = json!(host.profile);
             data["monitor"] = json!(host.monitor);
@@ -517,10 +544,7 @@ impl Launcher {
         *slot = p;
         profiles.save(&self.dir).map_err(|e| e.to_string())
     }
-    fn share_profile(&mut self, request: &Request) -> Result<ConnectionProfile, String> {
-        if self.running.is_none() {
-            self.save_host(request)?
-        }
+    fn share_profile(&self) -> Result<ConnectionProfile, String> {
         self.host
             .as_ref()
             .map(|h| h.profile.clone())
@@ -621,7 +645,9 @@ impl Launcher {
         match action {
             "ready" => self.emit_state(view, "state"),
             "cloud_connect" => {
-                let profile = self.cloud.profile(request.index)?;
+                let profile = self
+                    .cloud
+                    .profile(request.index, request.cloud["host_id"].as_str())?;
                 self.connect_cloud(profile, false, view, window)?;
             }
             "cloud_copy" => {
@@ -700,6 +726,7 @@ impl Launcher {
                     .min(profiles.profiles.len().saturating_sub(1));
                 profiles.save(&self.dir).map_err(|e| e.to_string())?;
                 self.emit_state(view, "state");
+                notify(view, "notice", "Equipo local eliminado.");
             }
             "import_file" | "import_link" => {
                 let p = if request.action == "import_file" {
@@ -719,7 +746,7 @@ impl Launcher {
                 notify(view, "notice", "Perfil importado.");
             }
             "export" | "copy_link" | "qr" => {
-                let p = self.share_profile(&request)?;
+                let p = self.share_profile()?;
                 if request.action == "export" {
                     if let Some(path) = file_dialog(owner, true, &p.host_id, &self.dir) {
                         p.to_file(&path).map_err(|e| e.to_string())?;
@@ -754,6 +781,12 @@ impl Launcher {
                 }
                 notify(view, "notice", "¡Copiado!");
             }
+            "copy_logs" => {
+                if !crate::clipboard::copy_text(owner, &self.logs) {
+                    return Err("No se pudieron copiar los logs.".into());
+                }
+                notify(view, "notice", "Logs copiados.");
+            }
             "copy_ip" => {
                 let ip = self.ips.first().ok_or("No hay una IP LAN detectada.")?;
                 if !crate::clipboard::copy_text(owner, ip) {
@@ -775,6 +808,7 @@ impl Launcher {
                     args_for(&list.profiles[list.selected], None)
                 };
                 self.running = Some(Session::spawn(&args).map_err(|e| e.to_string())?);
+                self.client_snapshot = None;
                 if self.role == Role::Host {
                     self.cloud.sync_needed = true;
                 }
@@ -789,6 +823,60 @@ impl Launcher {
                 if self.role != Role::Host {
                     window.set_visible(false);
                 }
+            }
+            "minimize_to_tray" => {
+                let file = self.dir.join("vikingo-host.ini");
+                let mut ini = Ini::load(&file).map_err(|e| e.to_string())?;
+                ini.set(
+                    "minimize_to_tray",
+                    if request.enabled { "true" } else { "false" },
+                );
+                ini.save(&file).map_err(|e| e.to_string())?;
+                self.minimize_to_tray = request.enabled;
+            }
+            "startup" => {
+                windows_product::set_startup(request.enabled).map_err(|e| e.to_string())?;
+            }
+            "associate" => {
+                windows_product::associate(!windows_product::associated())
+                    .map_err(|e| e.to_string())?;
+                self.emit_state(view, "state");
+            }
+            "check_updates" => {
+                self.updates = Some(cloud_ui::check_release());
+                notify(view, "notice", "Buscando actualizaciones...");
+            }
+            "download_update" => {
+                if let Some(url) = self.release_url.as_ref() {
+                    let path = crate::ui_common::wide(url);
+                    unsafe {
+                        ShellExecuteW(
+                            Some(owner),
+                            w!("open"),
+                            PCWSTR(path.as_ptr()),
+                            None,
+                            None,
+                            SW_SHOWNORMAL,
+                        );
+                    }
+                }
+            }
+            "perm" | "kick" => {
+                if self.role != Role::Host {
+                    return Err("Acción exclusiva del host.".into());
+                }
+                let session = self.running.as_mut().ok_or("Host detenido")?;
+                let command = if request.action == "kick" {
+                    format!("KICK {}", request.id)
+                } else {
+                    format!(
+                        "PERM {} {} {}",
+                        request.id,
+                        u8::from(request.input),
+                        u8::from(request.gamepad)
+                    )
+                };
+                session.command(&command).map_err(|e| e.to_string())?;
             }
             "stop" => {
                 if self.role == Role::Host {
@@ -829,6 +917,13 @@ impl Launcher {
         Ok(())
     }
     fn tick(&mut self, view: &WebView, window: &tao::window::Window, control: &mut ControlFlow) {
+        if let Some(result) = self.updates.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.updates = None;
+            if let Some((tag, url)) = result {
+                self.release_url = Some(url);
+                emit(view, json!({"kind":"update","tag":tag}));
+            }
+        }
         let mut dirty = false;
         if self.last_check.elapsed() >= Duration::from_secs(3) {
             self.last_check = Instant::now();
@@ -841,6 +936,17 @@ impl Launcher {
         if let Some(session) = self.running.as_mut() {
             if session.drain() {
                 self.logs = session.lines.join("\n");
+                if self.role == Role::Host {
+                    if let Some(clients) = session.lines.iter().rev().find_map(|l| {
+                        l.strip_prefix("[host-clients] ")
+                            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    }) {
+                        if self.client_snapshot.as_ref() != Some(&clients) {
+                            emit(view, json!({"kind":"host_clients","data":clients}));
+                            self.client_snapshot = Some(clients);
+                        }
+                    }
+                }
                 dirty = true;
                 if self.role == Role::Host && self.status != "DETENIENDO" {
                     if let Some(status) = evaluate_host_status(&session.lines) {
@@ -872,6 +978,7 @@ impl Launcher {
                         notify(view, "error", &error);
                     }
                     self.running = None;
+                    self.client_snapshot = None;
                     if self.restart_host && !self.closing {
                         self.restart_host = false;
                         if let Some(host) = &self.host {
@@ -919,6 +1026,9 @@ impl Launcher {
                 .map(|h| &h.profile),
             online,
         );
+        if let Some(notice) = self.cloud.last_notice.take() {
+            notify(view, "notice", &notice);
+        }
         if cloud_dirty {
             if let Some(host) = self.host.as_mut().filter(|_| self.role == Role::Host) {
                 if host.profile.vps.is_empty() && !self.cloud.default_vps.is_empty() {
@@ -926,7 +1036,7 @@ impl Launcher {
                     host.profile.vps_secret = self.cloud.default_vps_secret.clone();
                     match host.save(&self.dir) {
                         Ok(()) => {
-                            self.cloud.sync_needed = true;
+                            self.cloud.sync_needed |= online;
                             if self.status != "DETENIENDO" {
                                 if let Some(session) = self.running.as_mut() {
                                     self.restart_host = true;
@@ -955,7 +1065,7 @@ impl Launcher {
     }
 }
 pub fn runtime_error(error: &dyn std::fmt::Display) {
-    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.3.\n\n{error}"));
+    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.5.\n\n{error}"));
     unsafe {
         let _ = MessageBoxW(
             None,
@@ -978,7 +1088,10 @@ pub fn run(
     mic_inputs.insert(0, "Predeterminado".into());
     let host_config = Some(HostConfig::load(&dir)?);
     let mut profiles = Some(Profiles::load(&dir)?);
-    if let (Some(value), Some(profiles)) = (initial, profiles.as_mut()) {
+    let minimized = initial == Some("--minimized");
+    let minimize_to_tray =
+        Ini::load(&dir.join("vikingo-host.ini"))?.get("minimize_to_tray", "false") == "true";
+    if let (Some(value), Some(profiles)) = (initial.filter(|_| !minimized), profiles.as_mut()) {
         let p = if value.starts_with("vikingo://") {
             ConnectionProfile::from_link(value).map_err(io::Error::other)?
         } else {
@@ -987,7 +1100,9 @@ pub fn run(
         profiles.add(p, &dir)?;
     }
     let mut state = Launcher {
-        role: if initial.is_some() {
+        role: if minimized {
+            Role::Host
+        } else if initial.is_some() {
             Role::Client
         } else {
             Role::Welcome
@@ -1011,12 +1126,29 @@ pub fn run(
         logs: String::new(),
         generated_link: String::new(),
         cloud: cloud_ui::CloudUi::new(),
+        updates: Some(cloud_ui::check_release()),
+        release_url: None,
+        minimize_to_tray,
+        client_snapshot: None,
     };
-    let mut events = EventLoopBuilder::<String>::with_user_event().build();
+    let tray_event = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let tray_hook = tray_event.clone();
+    let mut events = EventLoopBuilder::<String>::with_user_event()
+        .with_msg_hook(move |msg| {
+            if let Some(action) = windows_product::tray_action(msg) {
+                if action != 0 {
+                    tray_hook.store(action, std::sync::atomic::Ordering::Release);
+                }
+                true
+            } else {
+                false
+            }
+        })
+        .build();
     let window = WindowBuilder::new()
-        .with_title("VikingoStream v2.3")
-        .with_inner_size(LogicalSize::new(880., 740.))
-        .with_min_inner_size(LogicalSize::new(560., 500.))
+        .with_title("VikingoStream v2.5")
+        .with_inner_size(LogicalSize::new(960., 700.))
+        .with_min_inner_size(LogicalSize::new(560., 520.))
         .with_theme(Some(Theme::Dark))
         .with_visible(false)
         .build(&events)?;
@@ -1033,6 +1165,7 @@ pub fn run(
         ));
     }
     let hwnd = HWND(window.hwnd() as *mut _);
+    let tray = windows_product::Tray::new(hwnd).ok();
     unsafe {
         let dark = 1i32;
         let _ = DwmSetWindowAttribute(
@@ -1055,7 +1188,7 @@ pub fn run(
     let proxy = events.create_proxy();
     let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(html)
-        .with_background_color((11, 17, 32, 255))
+        .with_background_color((14, 16, 21, 255))
         .with_devtools(false)
         .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -1065,7 +1198,15 @@ pub fn run(
             }
         })
         .build(&window)?;
-    window.set_visible(true);
+    if minimized && tray.is_some() {
+        if let Some(host) = state.host.as_ref() {
+            state.running = Some(Session::spawn(&args_for(&host.profile, Some(host)))?);
+            state.status = "INICIANDO".into();
+            state.cloud.sync_needed = true;
+        }
+    } else {
+        window.set_visible(true);
+    }
     events.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50));
         match event {
@@ -1085,7 +1226,13 @@ pub fn run(
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if state.role == Role::Host && state.running.is_some() {
+                if tray.is_some()
+                    && state.minimize_to_tray
+                    && state.role == Role::Host
+                    && state.running.is_some()
+                {
+                    window.set_visible(false);
+                } else if state.role == Role::Host && state.running.is_some() {
                     state.closing = true;
                     if let Some(session) = state.running.as_mut() {
                         session.request_stop()
@@ -1097,7 +1244,52 @@ pub fn run(
                     *control = ControlFlow::Exit;
                 }
             }
-            Event::MainEventsCleared => state.tick(&view, &window, control),
+            Event::MainEventsCleared => {
+                match tray_event.swap(0, std::sync::atomic::Ordering::AcqRel) {
+                    1 => {
+                        window.set_visible(true);
+                        window.set_focus();
+                    }
+                    2 => {
+                        if state.role == Role::Host && state.running.is_some() {
+                            if let Some(session) = state.running.as_mut() {
+                                session.request_stop();
+                            }
+                            state.status = "DETENIENDO".into();
+                            state.emit_status(&view);
+                        } else if state.running.is_none() {
+                            if let Some(host) = state.host.as_ref() {
+                                match Session::spawn(&args_for(&host.profile, Some(host))) {
+                                    Ok(session) => {
+                                        state.role = Role::Host;
+                                        state.running = Some(session);
+                                        state.status = "INICIANDO".into();
+                                        state.cloud.sync_needed = true;
+                                        state.emit_state(&view, "state");
+                                    }
+                                    Err(error) => notify(&view, "error", &error.to_string()),
+                                }
+                            }
+                        }
+                    }
+                    3 => {
+                        if state.role == Role::Host && state.running.is_some() {
+                            state.closing = true;
+                            if let Some(session) = state.running.as_mut() {
+                                session.request_stop();
+                            }
+                        } else if let Some(session) = state.running.as_mut() {
+                            let _ = session.child.kill();
+                            let _ = session.child.wait();
+                            *control = ControlFlow::Exit;
+                        } else {
+                            *control = ControlFlow::Exit;
+                        }
+                    }
+                    _ => {}
+                }
+                state.tick(&view, &window, control);
+            }
             _ => {}
         }
     });

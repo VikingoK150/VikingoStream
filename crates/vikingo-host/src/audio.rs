@@ -1,5 +1,5 @@
 use std::{
-    net::{SocketAddr, UdpSocket},
+    net::UdpSocket,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -16,7 +16,7 @@ pub struct AudioStream {
     worker: Option<thread::JoinHandle<()>>,
 }
 impl AudioStream {
-    pub fn start(socket: Arc<UdpSocket>, target: SocketAddr) -> Self {
+    pub fn start(socket: Arc<UdpSocket>, target: crate::engine::Destinations) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let worker = thread::spawn(move || {
@@ -38,7 +38,11 @@ impl Drop for AudioStream {
         }
     }
 }
-fn capture(socket: Arc<UdpSocket>, target: SocketAddr, stop: Arc<AtomicBool>) -> Result<()> {
+fn capture(
+    socket: Arc<UdpSocket>,
+    target: crate::engine::Destinations,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let result = (|| -> Result<()> {
@@ -93,7 +97,7 @@ fn capture(socket: Arc<UdpSocket>, target: SocketAddr, stop: Arc<AtomicBool>) ->
                                 start.elapsed().as_micros() as u64,
                                 &pcm,
                             );
-                            let _ = socket.send_to(&packet, target);
+                            let _ = crate::engine::fanout(&socket, &packet, &target);
                             seq = seq.wrapping_add(1);
                             pending.drain(..960);
                             last_packet = Instant::now();
@@ -109,7 +113,7 @@ fn capture(socket: Arc<UdpSocket>, target: SocketAddr, stop: Arc<AtomicBool>) ->
                                 start.elapsed().as_micros() as u64,
                                 &silence,
                             );
-                            let _ = socket.send_to(&packet, target);
+                            let _ = crate::engine::fanout(&socket, &packet, &target);
                             seq = seq.wrapping_add(1);
                         }
                         last_packet = Instant::now();

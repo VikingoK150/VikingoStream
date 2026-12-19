@@ -136,3 +136,21 @@ fn adaptive_policy() {
     }
     assert_eq!(adaptive.sample(100, 0), Some(28));
 }
+
+pub fn network_quality(rtt_ms: f64, loss_pct: f64) -> &'static str {
+    if rtt_ms < 25.0 && loss_pct < 0.5 {
+        "BUENA"
+    } else if rtt_ms < 60.0 && loss_pct < 2.0 {
+        "MEDIA"
+    } else {
+        "DEBIL"
+    }
+}
+#[test]
+fn signal_boundaries() {
+    assert_eq!(network_quality(24.9, 0.49), "BUENA");
+    assert_eq!(network_quality(25.0, 0.5), "MEDIA");
+    assert_eq!(network_quality(59.9, 1.99), "MEDIA");
+    assert_eq!(network_quality(60.0, 0.0), "DEBIL");
+    assert_eq!(network_quality(1.0, 2.0), "DEBIL");
+}

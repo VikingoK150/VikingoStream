@@ -3,6 +3,12 @@ use std::net::{TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 use vikingo_proto::{ControlMsg, UdpHeader, UdpKind, DEFAULT_PORT, UDP_HEADER_LEN};
 
+fn client_name() -> String {
+    format!(
+        "VikingoStream/2.5:{}",
+        std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Cliente".into())
+    )
+}
 fn parse_args() -> (String, String, u32, u32) {
     let mut host = format!("192.168.0.150:{DEFAULT_PORT}");
     let mut token = "vikingo-lan".to_string();
@@ -45,18 +51,24 @@ fn load_test() {
 
     ControlMsg::HandshakeReq {
         token,
-        client_name: "vikingo-client".into(),
+        client_name: client_name(),
     }
     .write_to(&mut tcp)
     .expect("failed to send handshake");
 
     let ack = ControlMsg::read_from(&mut tcp).expect("failed to read handshake ack");
-    let udp_port = match ack {
+    let (udp_port, cookie) = match ack {
         ControlMsg::HandshakeAck {
             accepted: true,
             udp_port,
-            ..
-        } => udp_port,
+            reason,
+        } => (
+            udp_port,
+            reason
+                .strip_prefix("ok:")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0),
+        ),
         ControlMsg::HandshakeAck {
             accepted: false,
             reason,
@@ -81,6 +93,7 @@ fn load_test() {
     let mut recv_buf = [0u8; 2048];
     let t0 = Instant::now();
     for seq in 0..20u32 {
+        let seq = if seq == 0 { cookie } else { seq };
         let sent_us = t0.elapsed().as_micros() as u64;
         let hdr = UdpHeader {
             kind: UdpKind::Ping,
@@ -245,6 +258,7 @@ fn run_video(
         None
     };
     let mut connected_once = false;
+    let mut retries = 0;
     loop {
         match run_session(
             host,
@@ -256,16 +270,30 @@ fn run_video(
             &device,
             &mut renderer,
             &mut connected_once,
+            &mut retries,
         ) {
             Ok(()) => return Ok(()),
-            Err(error) if bench.is_some() || !connected_once => return Err(error),
+            Err(error)
+                if bench.is_some()
+                    || !connected_once
+                    || retries == 5
+                    || error.to_string().starts_with("handshake rejected")
+                    || error.to_string() == "expulsado por el Host" =>
+            {
+                return Err(error)
+            }
             Err(error) => {
                 eprintln!("[client] reconnecting: {error}");
-                let until = Instant::now() + Duration::from_secs(2);
+                retries += 1;
+                let message = format!("Reconectando ({retries}/5)...");
+                if let Some(r) = renderer.as_mut() {
+                    r.notify(&message);
+                }
+                let until = Instant::now() + Duration::from_secs(retries);
                 while Instant::now() < until {
                     if let Some(r) = renderer.as_mut() {
-                        r.set_title("VikingoStream - Reconectando...");
-                        r.set_hud("Reconectando...");
+                        r.set_title(&message);
+                        r.set_hud(&message);
                         if !r.pump_messages(None) {
                             return Ok(());
                         }
@@ -286,6 +314,7 @@ fn run_session(
     device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
     renderer: &mut Option<renderer::Renderer>,
     connected_once: &mut bool,
+    retries: &mut u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::net::ToSocketAddrs;
     use std::sync::{
@@ -318,15 +347,21 @@ fn run_session(
     tcp.set_write_timeout(Some(Duration::from_millis(750)))?;
     ControlMsg::HandshakeReq {
         token: token.into(),
-        client_name: "vikingo-client".into(),
+        client_name: client_name(),
     }
     .write_to(&mut tcp)?;
-    let udp_port = match ControlMsg::read_from(&mut tcp)? {
+    let (udp_port, cookie) = match ControlMsg::read_from(&mut tcp)? {
         ControlMsg::HandshakeAck {
             accepted: true,
             udp_port,
-            ..
-        } => udp_port,
+            reason,
+        } => (
+            udp_port,
+            reason
+                .strip_prefix("ok:")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0),
+        ),
         other => return Err(format!("handshake rejected: {other:?}").into()),
     };
     tcp.set_read_timeout(None)?;
@@ -348,10 +383,20 @@ fn run_session(
         .encode(&mut packet)?;
         udp.send(&packet)
     };
-    ping(0)?;
     let mut buffer = [0; 2048];
-    let n = udp.recv(&mut buffer)?;
-    let initial = UdpHeader::decode(&buffer[..n])?;
+    let until = Instant::now() + Duration::from_secs(3);
+    let initial = loop {
+        ping(cookie)?;
+        if let Ok(n) = udp.recv(&mut buffer) {
+            let header = UdpHeader::decode(&buffer[..n])?;
+            if header.kind == UdpKind::Pong {
+                break header;
+            }
+        }
+        if Instant::now() >= until {
+            return Err("UDP handshake timeout".into());
+        }
+    };
     if initial.kind != UdpKind::Pong {
         return Err("expected initial pong".into());
     }
@@ -360,7 +405,57 @@ fn run_session(
         .as_micros()
         .saturating_sub(initial.timestamp_us as u128) as f64
         / 1000.0;
-    let mut decoder = decoder::Decoder::new(1920, 1080, fps as u32, Some(device.clone()))?;
+    let (width, height) = if crate::cli_args()
+        .windows(2)
+        .any(|p| p[0] == "--resolution" && p[1] == "720p")
+    {
+        (1280, 720)
+    } else {
+        (1920, 1080)
+    };
+    let wants_hevc = crate::cli_args()
+        .windows(2)
+        .any(|p| p[0] == "--codec" && p[1] == "hevc");
+    let mut codec = 0;
+    let mut decoder = if wants_hevc && cookie != 0 {
+        match decoder::Decoder::hevc(width, height, fps as u32, device.clone()) {
+            Ok(decoder) => {
+                codec = 1;
+                decoder
+            }
+            Err(error) => {
+                eprintln!("[client-video] HEVC hardware unavailable; fallback H.264: {error}");
+                decoder::Decoder::new(width, height, fps as u32, Some(device.clone()))?
+            }
+        }
+    } else {
+        decoder::Decoder::new(width, height, fps as u32, Some(device.clone()))?
+    };
+    if wants_hevc && cookie == 0 {
+        eprintln!("[client-video] Host legacy; fallback H.264");
+    }
+    if codec == 1 {
+        ControlMsg::StartVideoCodec {
+            width: width as u16,
+            height: height as u16,
+            fps,
+            bitrate_mbps: bitrate,
+            codec,
+        }
+        .write_to(&mut tcp)?;
+        tcp.set_read_timeout(Some(Duration::from_secs(8)))?;
+        match ControlMsg::read_from(&mut tcp)? {
+            ControlMsg::VideoCodec { codec: 1 } => {}
+            ControlMsg::VideoCodec { codec: 0 } => {
+                eprintln!("[client-video] Host HEVC unavailable; fallback H.264");
+                decoder = decoder::Decoder::new(width, height, fps as u32, Some(device.clone()))?;
+                codec = 0;
+            }
+            _ => return Err("invalid codec negotiation".into()),
+        }
+        tcp.set_read_timeout(None)?;
+        ControlMsg::RequestKeyframe.write_to(&mut tcp)?;
+    }
     println!("[client] decoder_mode={}", decoder.mode());
     let queue = Arc::new((
         Mutex::new(Queue {
@@ -423,20 +518,28 @@ fn run_session(
             None
         };
     let control_worker = control.clone();
-    ControlMsg::StartVideo {
-        width: 1920,
-        height: 1080,
-        fps,
-        bitrate_mbps: bitrate,
+    if !wants_hevc || codec == 0 {
+        ControlMsg::StartVideo {
+            width: width as u16,
+            height: height as u16,
+            fps,
+            bitrate_mbps: bitrate,
+        }
+        .write_to(&mut *control.lock().unwrap())?;
     }
-    .write_to(&mut *control.lock().unwrap())?;
     let mut reader = tcp.try_clone()?;
     let disconnected = Arc::new(AtomicBool::new(false));
     let closed = disconnected.clone();
+    let kicked = Arc::new(AtomicBool::new(false));
+    let kicked_rx = kicked.clone();
     let cursor_shape = Arc::new(std::sync::atomic::AtomicU8::new(1));
     let cursor_rx = cursor_shape.clone();
     let reader_worker = std::thread::spawn(move || {
         while let Ok(message) = ControlMsg::read_from(&mut reader) {
+            if message == ControlMsg::Kicked {
+                kicked_rx.store(true, Ordering::Release);
+                break;
+            }
             if let ControlMsg::CursorShape { kind } = &message {
                 cursor_rx.store(*kind, Ordering::Relaxed);
             }
@@ -451,6 +554,9 @@ fn run_session(
     *connected_once = true;
     if let Some(r) = renderer.as_mut() {
         r.connected(transport, remote.is_some());
+        if wants_hevc && codec == 0 {
+            r.notify("HEVC no disponible. Usando H.264.");
+        }
     }
     let q = queue.clone();
     let done = stop.clone();
@@ -566,7 +672,7 @@ fn run_session(
     let mut rendered = 0u64;
     let mut total_rendered = 0u64;
     let mut prev_bytes = 0;
-    let mut res = (1920, 1080);
+    let mut res = (width, height);
     let mut last_decoded_id: Option<u32> = None;
     let adaptive = args.iter().any(|arg| arg == "--adaptive-bitrate");
     let floor = args
@@ -601,6 +707,9 @@ fn run_session(
             }
             let mut state = queue.0.lock().unwrap();
             if disconnected.load(Ordering::Acquire) {
+                if kicked.load(Ordering::Acquire) {
+                    return Err("expulsado por el Host".into());
+                }
                 return Err("TCP disconnected".into());
             }
             if bench.is_none()
@@ -632,6 +741,7 @@ fn run_session(
                 if let Some(frame) = decoded {
                     if !measuring {
                         measuring = true;
+                        *retries = 0;
                         began = Instant::now();
                         tick = began;
                         title_tick = began;
@@ -674,8 +784,9 @@ fn run_session(
                 let line = format!("[client-video] decoder_mode={} vsync={} res={}x{} fps={:.2} mbps={:.2} rtt_ms={:.2} dec_ms={:.2} ren_ms={:.2} q={} drop={} loss_pct={:.2}% aud_buf_ms={:.2} aud_underruns={} audio={}", decoder.mode(),vsync,res.0,res.1,count as f64/elapsed,(s.bytes-prev_bytes) as f64*8.0/elapsed/1e6,s.rtt,dec/count.max(1) as f64,ren/rendered.max(1) as f64,s.frames.len(),s.dropped,loss,aud_buf,aud_underruns,aud_active);
                 if title_tick.elapsed() >= Duration::from_millis(500) {
                     if let Some(r) = renderer.as_mut() {
-                        r.set_title(&format!("[{transport}] {line}"));
-                        r.set_hud(&format!("FPS {:.1}    Mbps {:.1}    RTT {:.1} ms    dec {:.1} ms    loss {:.2}%",count as f64/elapsed,(s.bytes-prev_bytes) as f64*8.0/elapsed/1e6,s.rtt,dec/count.max(1) as f64,loss));
+                        let signal = vikingo_proto::v11::network_quality(s.rtt, loss);
+                        r.set_title(&format!("[{transport}] [{signal}] {line}"));
+                        r.set_hud(&format!("[{signal}] FPS {:.1}    Mbps {:.1}    RTT {:.1} ms    dec {:.1} ms    loss {:.2}%",count as f64/elapsed,(s.bytes-prev_bytes) as f64*8.0/elapsed/1e6,s.rtt,dec/count.max(1) as f64,loss));
                     }
                     title_tick = Instant::now();
                 }

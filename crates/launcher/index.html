@@ -1,25 +1,178 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>VikingoStream</title><style>{{STYLE}}</style></head>
-<body><main>
-<header><button id="home" class="brand home-button" aria-label="Volver al inicio"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M7 7l17 31L41 7 29 13l-5 13-5-13z"/><path fill="currentColor" d="M21 40h6l-3 5z"/></svg><div><h1>VikingoStream <span id="roleLabel"></span></h1><p>Streaming de baja latencia <span class="version">v2.3</span></p></div></button><nav id="roleSwitch" class="role-switch" aria-label="Modo" hidden><button id="switchHost">Host</button><button id="switchClient">Cliente</button></nav><div id="badges" class="badges"></div></header>
-<div id="notice" role="status" hidden></div><div id="error" role="alert" hidden></div>
-<section id="welcomeView" class="welcome" hidden aria-label="Seleccionar modo">
- <button id="welcomeHost" class="welcome-choice welcome-host"><span class="choice-content"><span class="choice-icon" aria-hidden="true">↗</span><strong>Transmitir este PC (Host)</strong><span>Comparte tu pantalla, audio y mando con otros equipos</span></span></button>
- <button id="welcomeClient" class="welcome-choice welcome-client"><span class="choice-content"><span class="choice-icon" aria-hidden="true">↘</span><strong>Conectar a un PC (Cliente)</strong><span>Controla tu PC o únete con un código corto</span></span></button>
- <div class="welcome-divider" aria-hidden="true"></div>
-</section>
-<section id="accountCard" class="card account-card" hidden><div class="card-top account-head"><div><strong>Cuenta VikingoCloud</strong><p id="cloudUser" class="muted">Sin sesión · opcional</p></div><div class="toolbar account-buttons"><button id="cloudLogin">Iniciar sesión</button><button id="cloudRegister" class="secondary">Crear cuenta</button><button id="cloudLogout" class="secondary" hidden>Cerrar sesión</button></div></div><div id="cloudError" role="alert" hidden></div><details class="cloud-settings"><summary>Configuración avanzada · nube</summary><div class="cloud-server-row"><label class="field">Servidor cloud<input id="cloudServer" type="url" placeholder="https://stream.vikingonet.com"></label><button id="cloudServerSave">Guardar URL</button></div></details></section>
-<section id="hostView" hidden>
- <div class="card hero"><div class="card-top"><div><span class="muted">Tu equipo</span><h2 id="hostName">Host</h2><p class="mono lan-primary" id="lanAddress"></p><p class="secondary-ips" id="secondaryIps" hidden></p></div><button id="copyIp" class="secondary">Copiar IP</button></div><button id="startHost" class="primary large">Iniciar Host</button><div class="share"><button id="export">Exportar .vikingo</button><button id="copyLink">Copiar vikingo://</button><button id="qr">Mostrar QR</button></div></div>
- <section class="card" id="cloudCodes" hidden><div class="section-title"><h2>Códigos de acceso</h2></div><div id="codeList"></div></section><details class="card"><summary>Configuración avanzada</summary><div class="fields" id="hostFields"></div><button id="saveHost" class="secondary">Guardar configuración</button></details>
- <details class="card"><summary>Consola y métricas</summary><pre id="logs">Listo.</pre></details>
-</section>
-<section id="clientView" hidden>
- <nav class="toolbar"><button id="importFile">Importar .vikingo</button><button id="pasteLink">Pegar vikingo://</button><button id="shortcuts">Atajos</button><button id="joinCode" class="primary">Unirse con código</button></nav>
- <div class="section-title"><h2>PCs guardadas</h2><button id="newPc">+ Nueva PC</button></div><div id="profileList" class="profiles"></div><section id="cloudHosts" hidden><div class="section-title"><h2>PCs de mi cuenta</h2><button id="cloudRefresh">Actualizar</button></div><div id="cloudHostList" class="profiles"></div></section>
- <div class="card connect"><div><span class="muted">Equipo seleccionado</span><strong id="selectedName"></strong></div><button id="deletePc" class="danger-ghost">Eliminar</button><button id="connect" class="primary">Conectar <span aria-hidden="true">→</span></button></div>
- <details class="card" id="advanced"><summary>Configuración avanzada</summary><div class="fields" id="clientFields"></div><button id="saveClient" class="secondary">Guardar perfil</button></details>
-</section>
-<footer>VikingoStream · Sesiones directas y remotas</footer></main>
-<dialog id="modal"><div class="modal-content"><div class="card-top"><h2 id="modalTitle"></h2><button id="closeModal" class="secondary">Cerrar</button></div><div id="modalBody"></div></div></dialog>
-<dialog id="approval"><div class="modal-content"><h2>Solicitud de conexión</h2><p id="approvalText"></p><p id="approvalTime" class="muted"></p><div class="share"><button id="deny" class="danger-ghost">Rechazar</button><button id="approve" class="primary">Permitir</button></div></div></dialog>
-<script>{{SCRIPT}}</script></body></html>
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>VikingoStream</title>
+    <style>
+      {{STYLE}}
+    </style>
+  </head>
+  <body>
+    <header>
+      <button id="home" class="brand" aria-label="Volver al inicio">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <path d="M7 7l17 31L41 7 29 13l-5 13-5-13z" /></svg
+        ><strong>VikingoStream</strong>
+      </button>
+      <nav id="roleSwitch" class="role-switch" aria-label="Modo" hidden>
+        <button id="switchHost">Host</button
+        ><button id="switchClient">Cliente</button><span id="roleLock" hidden title="Modo bloqueado durante la sesión"></span>
+      </nav>
+      <div id="headerTools" class="header-tools" hidden>
+        <div id="badges" class="badges"></div>
+        <button
+          id="shortcuts"
+          class="icon-button"
+          aria-label="Atajos de teclado"
+          title="Atajos de teclado"
+        ></button>
+        <button
+          id="settings"
+          class="icon-button"
+          aria-label="Ajustes"
+          title="Ajustes"
+        ></button>
+        <button id="account" class="account-chip">Iniciar sesión</button>
+      </div>
+    </header>
+    <div id="updateBanner" class="ribbon" hidden>
+      <span id="updateText"></span
+      ><button id="downloadUpdate">Descargar</button>
+    </div>
+    <div id="vpsWarning" class="ribbon warning" hidden></div>
+    <main>
+      <section
+        id="welcomeView"
+        class="welcome"
+        hidden
+        aria-label="Seleccionar modo"
+      >
+        <button id="welcomeHost" class="welcome-choice welcome-host">
+          <span class="choice-content"
+            ><span id="hostIcon" class="choice-icon"></span
+            ><strong>Transmitir este PC</strong
+            ><span>Host · Comparte tu pantalla, audio y mando.</span></span
+          >
+        </button>
+        <button id="welcomeClient" class="welcome-choice welcome-client">
+          <span class="choice-content"
+            ><span id="clientIcon" class="choice-icon"></span
+            ><strong>Conectar a un PC</strong
+            ><span
+              >Cliente · Controla un equipo o únete con un código.</span
+            ></span
+          >
+        </button>
+        <div class="welcome-divider" aria-hidden="true"></div>
+      </section>
+      <section id="hostView" hidden>
+        <div class="card hero">
+          <div class="card-top">
+            <div>
+              <span class="muted" id="hostStatus">Listo para transmitir</span>
+              <h2 id="hostName">Host</h2>
+              <p class="mono" id="lanAddress"></p>
+              <p class="muted" id="secondaryIps" hidden></p>
+            </div>
+            <button
+              id="copyIp"
+              class="icon-button"
+              aria-label="Copiar IP"
+              title="Copiar IP"
+            ></button>
+          </div>
+          <button id="startHost" class="primary large">
+            Iniciar transmisión
+          </button>
+          <button id="shareAccess" class="secondary">Compartir acceso</button>
+        </div>
+        <section class="card" id="hostClients" hidden>
+          <h2 id="clientCount">Jugadores conectados (0/4)</h2>
+          <div id="connectedClients"></div>
+        </section>
+      </section>
+      <section id="clientView" hidden>
+        <div class="section-title">
+          <h2>Tus equipos</h2>
+          <div class="toolbar">
+            <button id="cloudRefresh">Actualizar</button
+            ><button id="joinCode">Unirse con código</button
+            ><button id="addPc">+ Agregar</button>
+          </div>
+        </div>
+        <nav
+          id="filters"
+          class="role-switch"
+          hidden
+          aria-label="Filtrar equipos"
+        >
+          <button data-filter="all">Todos</button
+          ><button data-filter="cloud">Nube</button
+          ><button data-filter="local">Local</button>
+        </nav>
+        <div id="profileList" class="profiles"></div>
+      </section>
+    </main>
+    <div id="toasts" aria-live="polite"></div>
+    <div id="parking" hidden>
+      <div id="hostFields" class="fields"></div>
+      <div id="clientFields" class="fields"></div>
+      <div id="generalOptions" class="fields">
+        <label class="toggle"
+          ><span>Minimizar a la bandeja al cerrar</span
+          ><input id="minimizeTray" type="checkbox" /></label
+        ><label class="toggle"
+          ><span>Iniciar con Windows</span
+          ><input id="startupWindows" type="checkbox" /></label
+        ><button id="associateWindows">Asociar .vikingo y vikingo://</button
+        ><button id="checkUpdates">Buscar actualizaciones</button>
+      </div>
+      <div id="cloudOptions" class="fields">
+        <label class="field"
+          >Servidor VikingoCloud<input id="cloudServer" type="url" /></label
+        ><button id="cloudServerSave">Guardar URL</button>
+      </div>
+      <pre id="logs">Listo.</pre>
+      <div id="codeList"></div>
+      <div id="accountCard">
+        <p id="cloudUser"></p>
+        <div class="toolbar">
+          <button id="cloudLogin">Iniciar sesión</button
+          ><button id="cloudRegister">Crear cuenta</button
+          ><button id="cloudLogout" hidden>Cerrar sesión</button>
+        </div>
+      </div>
+      <button id="export"></button><button id="copyLink"></button
+      ><button id="qr"></button><button id="newPc"></button
+      ><button id="importFile"></button><button id="pasteLink"></button
+      ><button id="saveHost"></button><button id="saveClient"></button
+      ><button id="connect"></button><button id="deletePc"></button>
+    </div>
+    <dialog id="modal">
+      <div class="modal-content">
+        <div class="card-top">
+          <h2 id="modalTitle"></h2>
+          <button id="closeModal" class="secondary">Cerrar</button>
+        </div>
+        <div id="modalBody"></div>
+      </div>
+    </dialog>
+    <dialog id="approval">
+      <div class="modal-content">
+        <h2>Solicitud de conexión</h2>
+        <p id="approvalText"></p>
+        <p id="approvalTime" class="muted"></p>
+        <div class="share">
+          <button id="deny" class="danger-ghost">Rechazar</button
+          ><button id="approve" class="primary">Permitir</button>
+        </div>
+      </div>
+    </dialog>
+    <script>{{SCRIPT}}</script>
+  </body>
+</html>

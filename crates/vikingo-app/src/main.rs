@@ -21,6 +21,7 @@ fn route(args: &[String]) -> Result<Route<'_>, &'static str> {
             _ => Err("Rol CLI invalido."),
         },
         [] => Ok(Route::Launcher(None)),
+        [initial] if initial == "--minimized" => Ok(Route::Launcher(Some(initial))),
         [initial]
             if initial.starts_with("vikingo://")
                 || initial.to_ascii_lowercase().ends_with(".vikingo") =>

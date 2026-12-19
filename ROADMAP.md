@@ -2,7 +2,7 @@
 
 Registro de hitos completados y mejoras planificadas (`SPEC_LOCK.md` sigue gobernando los invariantes del motor de streaming).
 
-## Completado (v1.0 a v2.2.1)
+## Completado (v1.0 a v2.5.0)
 
 - **v1.0 - v1.2 (Motor LAN de baja latencia):**
   - Encoder nativo `NATIVE_DXGI_MF` (DXGI + shader HLSL BGRA a NV12 BT.709 Studio + Media Foundation H.264 CBR, pool de 6 texturas, GOP 300, fallback FFmpeg AMF sin sleep).
@@ -16,42 +16,40 @@ Registro de hitos completados y mejoras planificadas (`SPEC_LOCK.md` sigue gober
   - Canal de control fiable sobre un unico puerto UDP (`MAX_UDP_PAYLOAD = 1140`).
   - Servidor `vikingo-rendezvous` en VPS (`217.216.66.240:38810/udp`) con cascada automatica `LAN -> P2P -> RELAY` (relay ciego `VKR1`).
 - **v2.1 (UI WebView2 y perfiles offline):**
-  - Interfaz oscura nordico/gaming embebida con WebView2 loader estatico.
+  - Interfaz oscura embebida con WebView2 loader estatico.
   - Perfiles portables `.vikingo`, enlaces `vikingo://v1/...` y codigo QR SVG 100% offline.
   - Normalizacion automatica de direcciones VPS (`:38810` por defecto) y maquina de estados VPS con badge ambar y limpieza automatica de banner.
 - **v2.2 / v2.2.1 (VikingoCloud y cero configuracion manual):**
   - Backend `vikingo-cloud` (Axum + SQLite bundled + Argon2id + sesiones de 30 dias + rate limiting) desplegado en `https://stream.vikingonet.com` detras de Caddy HTTPS.
   - Sincronizacion automatica de hosts propios en la nube, tokens locales cifrados con Windows DPAPI y codigos cortos hibridos (temporales de 15 min y permanentes tipo `A542`) con modal de aprobacion en vivo en el Host.
-  - Autoconfiguracion de VPS por defecto al iniciar sesion, estado desconectado inmediato al detener Host, limpieza automatica al cambiar `host_id`, eliminacion de PCs desde las tarjetas de la nube y errores WinHTTP/CLI en espanol legible.
+  - Autoconfiguracion de VPS por defecto al iniciar sesion, estado desconectado inmediato al detener Host, limpieza automatica al cambiar `host_id` y errores WinHTTP/CLI en espanol legible.
+- **v2.3 (App unica `VikingoStream.exe` con selector diagonal):**
+  - Host y Cliente unificados en un unico ejecutable portable `VikingoStream.exe` (`+crt-static`, 0 DLLs externas, 0 consola negra).
+  - Pantalla inicial dividida en diagonal (`Host | Cliente`) y switch superior bloqueado durante sesion activa.
+  - Sesion VikingoCloud unificada con migracion DPAPI automatica desde v2.2.
+- **v2.4 (Multi-cliente cooperativo en el Host):**
+  - Hasta 4 clientes simultaneos compartiendo 1 solo encoder GPU y 1 captura de audio WASAPI (fan-out UDP y sesiones remotas E2E concurrentes).
+  - Hasta 4 mandos Xbox 360 virtuales en ViGEmBus con enrutamiento individual de entrada y vibracion.
+  - Panel de jugadores conectados en vivo con permisos (`Solo ver`, `Mando`, `Teclado+Mouse`, `Completo`) y expulsion individual (`KICK`).
+- **v2.5.0 (Pulido de producto Windows y rediseno Apple Grafito Oscuro):**
+  - Bandeja del sistema (System Tray) e "Iniciar con Windows" sin permisos de administrador.
+  - Auto-actualizador desde GitHub Releases.
+  - Presets rapidos de calidad (`LAN Ultra`, `Wi-Fi Remoto`, `Datos 4G`), resoluciones 720p/1080p, 30/60/120 FPS y codec HEVC (H.265) opcional con fallback automatico a H.264.
+  - Asociacion de archivos `.vikingo` y protocolo `vikingo://` por usuario en Windows.
+  - Reconexion silenciosa e indicador de calidad de red en tiempo real en el HUD.
+  - Rediseno completo en estilo Apple Grafito Oscuro (`#0E1015` + `#2F81F7`): header translucido fijo, chip de cuenta compacto, vista Host limpia con modal `Compartir acceso`, cuadricula unificada `Tus equipos` (`Todos / Nube / Local`), ajustes por 4 pestanas, skeletons de carga y toasts flotantes.
+  - Correccion definitiva de eliminacion de PCs en la nube (refresco cada 15 s sin destruir DOM y sin re-publicacion fantasma al cambiar a la pestana Host).
 
 ---
 
 ## Proximas fases planificadas
 
-### v2.3 - App unica (`VikingoStream.exe`) con selector diagonal
-- Unificar `VikingoStream-Host.exe` y `VikingoStream-Client.exe` en un solo ejecutable portable `VikingoStream.exe`.
-- Pantalla inicial dividida en diagonal con dos opciones claras: **Host (Transmitir este PC)** y **Cliente (Conectar a un PC)**.
-- Switch/pestana `Host | Cliente` en la barra superior para cambiar de vista en cualquier momento, bloqueado mientras exista una transmision o sesion activa.
-- Sesion de cuenta VikingoCloud compartida entre ambas vistas.
-- Preservar flags CLI (`--role host` / `--role client`) para compatibilidad con benchmarks y `--mode load-test`.
-
-### v2.4 - Multi-cliente cooperativo en el Host
-- Un solo encoder GPU compartido en el Host con fan-out UDP cifrado hacia multiples clientes simultaneos.
-- Hasta 4 mandos Xbox 360 virtuales en ViGEmBus (uno por jugador conectado).
-- Panel de permisos por cliente en vivo: `Solo ver`, `Mando`, `Teclado y Mouse` y `Expulsar`.
-
-### v2.5 - Pulido de producto en Windows
-1. **Bandeja del sistema (System Tray) + "Iniciar con Windows" en el Host:** mantener el PC disponible en segundo plano sin dejar una ventana abierta en la barra de tareas.
-2. **Auto-actualizador desde GitHub Releases:** comprobar la ultima version al iniciar y ofrecer un boton directo de actualizacion sin buscar el ZIP manualmente.
-3. **Perfiles rapidos de calidad, 720p/1080p, 30/60/120 FPS y HEVC (H.265) opcional:** presets como `LAN Ultra`, `Wi-Fi Remoto` y `Datos Moviles 4G`; H.265 opcional para reducir casi a la mitad el ancho de banda en redes remotas manteniendo nitidez. Se conserva el bitrate manual fijo por defecto.
-4. **Asociacion de archivos `.vikingo` y protocolo `vikingo://` en Windows:** instalador ligero opcional para abrir enlaces o perfiles recibidos con doble clic.
-5. **Reconexion silenciosa e indicador de calidad de red en tiempo real:** icono de senal (verde/amarillo/rojo) y recuperacion automatica ante microcortes o cambio de red (por ejemplo Wi-Fi a datos moviles).
-
 ### v2.6 - Cliente nativo Android (`VikingoStream-Android.apk`)
-- Compilado directamente con JDK (`Z:\Android Studio\jbr`) y Android SDK `36.0.0`.
-- Compatible con Android TV y telefonos/tablets.
-- Decodificacion H.264/HEVC por hardware via `MediaCodec` directo a `SurfaceView`, audio PCM via `AudioTrack`, mandos Bluetooth/USB (`InputDevice`) y navegacion D-pad en TV.
-- Inicio de sesion en `https://stream.vikingonet.com`, codigos cortos con aprobacion en el Host e importacion por escaner QR.
+- Compilado directamente con JDK (`Z:\Android Studio\jbr`, `--release 17`) y Android SDK `36.0.0` (sin Gradle/AGP).
+- Compatible con Android TV y telefonos/tablets en un solo APK (`LAUNCHER` + `LEANBACK_LAUNCHER`).
+- Cifrado E2E y protocolo exactos de `vikingo-proto` en Java 17 puro (X25519, HKDF-SHA256, ChaCha20-Poly1305, cascada `LAN -> P2P -> RELAY`).
+- Decodificacion H.264/HEVC por hardware via `MediaCodec` directo a `SurfaceView`, audio PCM via `AudioTrack`, mandos Bluetooth/USB (`InputDevice`), controles tactiles y navegacion D-pad en TV.
+- Inicio de sesion en `https://stream.vikingonet.com`, codigos cortos con aprobacion en el Host e importacion de enlaces `vikingo://`.
 
 ### v3.0 - Soporte nativo Linux (Cliente y Host)
 - **Cliente:** decodificacion hardware (`VA-API` / `Vulkan Video`), audio `PipeWire`, mandos con `gilrs`.

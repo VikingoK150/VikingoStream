@@ -1,5 +1,5 @@
 use std::io::{self, Read};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::UdpSocket;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,9 +17,11 @@ pub struct VideoStream {
 impl VideoStream {
     pub fn start(
         socket: Arc<UdpSocket>,
-        addr: SocketAddr,
+        addr: crate::engine::Destinations,
         fps: u8,
         bitrate: u8,
+        width: u32,
+        height: u32,
     ) -> io::Result<Self> {
         if fps == 0 || bitrate == 0 {
             return Err(io::Error::new(
@@ -67,7 +69,7 @@ impl VideoStream {
                 "-i",
                 &format!("ddagrab=framerate={fps}:output_idx={monitor}"),
                 "-vf",
-                "hwdownload,format=bgra,scale=out_color_matrix=bt709:out_range=tv,format=nv12",
+                &format!("hwdownload,format=bgra,scale={width}:{height}:out_color_matrix=bt709:out_range=tv,format=nv12"),
                 "-fps_mode",
                 "cfr",
                 "-r",
@@ -148,7 +150,7 @@ impl VideoStream {
                         split_frame_to_chunks(seq, start.elapsed().as_micros() as u64, key, &frame);
                     let pace = chunks.len() > 8;
                     for (i, packet) in chunks.iter().enumerate() {
-                        if let Err(e) = socket.send_to(packet, addr) {
+                        if let Err(e) = crate::engine::fanout(&socket, packet, &addr) {
                             eprintln!("[host-video] UDP send: {e}");
                         }
                         if pace && i % 4 == 3 {
@@ -201,11 +203,20 @@ pub enum Backend {
     Ffmpeg(VideoStream),
 }
 impl Backend {
+    pub fn codec(&self) -> u8 {
+        match self {
+            Self::Native(s) => s.codec,
+            Self::Ffmpeg(_) => 0,
+        }
+    }
     pub fn start(
         socket: Arc<UdpSocket>,
-        addr: SocketAddr,
+        addr: crate::engine::Destinations,
         fps: u8,
         bitrate: u8,
+        width: u32,
+        height: u32,
+        codec: u8,
     ) -> io::Result<Self> {
         let args: Vec<String> = crate::cli_args().to_vec();
         let mode = args
@@ -220,7 +231,15 @@ impl Backend {
             ));
         }
         if mode == "auto" || mode == "native" {
-            match crate::video_native::NativeStream::start(socket.clone(), addr, fps, bitrate) {
+            match crate::video_native::NativeStream::start(
+                socket.clone(),
+                addr.clone(),
+                fps,
+                bitrate,
+                width,
+                height,
+                codec,
+            ) {
                 Ok(native) => return Ok(Self::Native(native)),
                 Err(e) => {
                     eprintln!(
@@ -239,7 +258,7 @@ impl Backend {
             ));
         }
         Ok(Self::Ffmpeg(VideoStream::start(
-            socket, addr, fps, bitrate,
+            socket, addr, fps, bitrate, width, height,
         )?))
     }
     pub fn set_bitrate(&self, value: u8) {

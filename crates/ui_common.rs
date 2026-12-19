@@ -926,9 +926,19 @@ impl Session {
         changed
     }
     #[allow(dead_code)]
+    pub fn command(&mut self, command: &str) -> io::Result<()> {
+        let stdin = self
+            .child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Host detenido"))?;
+        writeln!(stdin, "{command}")?;
+        stdin.flush()
+    }
+    #[allow(dead_code)]
     pub fn request_stop(&mut self) {
         if let Some(mut stdin) = self.child.stdin.take() {
-            let _ = stdin.write_all(b"stop\n");
+            let _ = stdin.write_all(b"STOP\n");
             let _ = stdin.flush();
         }
     }
