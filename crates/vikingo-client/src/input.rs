@@ -21,6 +21,7 @@ pub(crate) enum Shortcut {
     Immersion,
     Hud,
     AndroidBar,
+    SwitchMonitor,
     Disconnect,
 }
 
@@ -43,6 +44,7 @@ fn shortcut(vk: u32, shift: bool, control: bool, alt: bool) -> Option<Shortcut> 
         0x72 => Some(Shortcut::Immersion),
         0x73 => Some(Shortcut::Hud),
         0x74 => Some(Shortcut::AndroidBar),
+        0x75 => Some(Shortcut::SwitchMonitor),
         0x7b => Some(Shortcut::Disconnect),
         _ => None,
     }
@@ -69,6 +71,7 @@ pub struct InputCapture {
     relative: bool,
     immersion: bool,
     android_host: bool,
+    monitor_switch: bool,
     high_surrogate: Option<u16>,
     seq: u32,
     started: Instant,
@@ -83,6 +86,7 @@ impl InputCapture {
             relative: false,
             immersion: crate::cli_args().iter().any(|arg| arg == "--immersion"),
             android_host,
+            monitor_switch: false,
             high_surrogate: None,
             seq: 0,
             started: Instant::now(),
@@ -179,6 +183,15 @@ impl InputCapture {
                 self.relative = true;
             }
         }
+    }
+    pub fn enable_monitor_switch(&mut self, count: u8) {
+        self.monitor_switch = count > 1;
+    }
+    pub fn switch_monitor(&self) {
+        if !self.monitor_switch {
+            return;
+        }
+        let _ = ControlMsg::SwitchMonitor { index: 255 }.write_to(&mut *self.tcp.lock().unwrap());
     }
     pub fn android_action(&self, action: u8) {
         let _ = ControlMsg::AndroidAction { action }.write_to(&mut *self.tcp.lock().unwrap());
@@ -491,6 +504,7 @@ fn shift_function_shortcuts_preserve_altgr() {
         (0x72, Shortcut::Immersion),
         (0x73, Shortcut::Hud),
         (0x74, Shortcut::AndroidBar),
+        (0x75, Shortcut::SwitchMonitor),
         (0x7b, Shortcut::Disconnect),
     ] {
         assert_eq!(shortcut(vk, true, false, false), Some(expected));

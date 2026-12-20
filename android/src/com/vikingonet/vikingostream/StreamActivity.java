@@ -284,12 +284,14 @@ public class StreamActivity extends Activity implements SurfaceHolder.Callback,S
         getSharedPreferences("vikingo",MODE_PRIVATE).edit().putBoolean("fill_screen",fillScreen).apply();
         fitSurface();hudNotice(fillScreen?"Llenar pantalla":"Proporcional (16:9)");
     }
+    @Override public void onMonitorInfo(int current,int count){runOnUiThread(()->hudNotice("Monitor "+(current+1)+"/"+count));}
     private void menu(){
         Sheet d=new Sheet(this,"Sesión",profile.str("name"));
         d.action(hudVisible?"Ocultar HUD":"Mostrar HUD",null,false,()->{hudVisible=!hudVisible;hudPill.setVisibility(hudVisible?View.VISIBLE:View.GONE);d.dismiss();});
         d.action(touchMode==0?"Control: Modo Táctil":"Control: Modo Ratón",null,false,()->{d.dismiss();toggleTouchMode();});
         d.action("Orientación: "+orientationLabel(),null,false,()->{d.dismiss();toggleOrientation();});
         d.action(fillScreen?"Ajuste: Llenar pantalla":"Ajuste: Proporcional (16:9)",null,false,()->{d.dismiss();toggleFit();});
+        if(session!=null&&session.monitorCount>1&&profile.flag("input"))d.action("Cambiar monitor ("+(session.monitorCurrent+1)+"/"+session.monitorCount+")",null,false,()->{d.dismiss();session.queue(Wire.switchMonitor(255));});
         d.action("Teclado",null,false,()->{d.dismiss();keyboard();});
         d.action("Desconectar",null,true,()->{d.dismiss();disconnect();});
         d.action("Cancelar",null,false,d::dismiss);

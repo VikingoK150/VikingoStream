@@ -2846,6 +2846,7 @@ dependencies = [
  "vigem-client",
  "vikingo-proto",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

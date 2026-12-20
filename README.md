@@ -1,5 +1,15 @@
 # VikingoStream
 
+## VikingoStream v2.8.0
+
+- Cambio de monitor durante la sesión: Shift+F6 en Windows, menú de sesión en Android y botón del Host Windows. Requiere dos salidas DXGI activas y permiso de teclado/ratón.
+- Modo privacidad del Host Windows: activación en vivo desde la tarjeta Host o con `--privacy-mode`. Requiere exclusión de captura de Windows 10 2004 o superior. Ctrl+Alt+Shift+P desactiva la ventana local de emergencia.
+- Fuente de audio: sistema completo por defecto; opción de aplicación visible mediante WASAPI Process Loopback (`--audio-pid PID`, compilación Windows 20348 o superior). Si falla la activación, se usa el sistema completo.
+- Las salidas DXGI asociadas a controladores virtuales conocidos aparecen con la etiqueta (Virtual). Se requiere que el controlador y la salida ya estén disponibles en Windows.
+
+Próximas versiones: v2.9 (multitáctil real, cliente Web/WebCodecs y HEVC 4:4:4 opcional); v3.0 (Host y Cliente Linux nativos).
+
+
 [Benchmarks](BENCHMARKS.md) | [Seguridad](SECURITY.md) | [Historial](CHANGELOG.md) | [Hoja de ruta](ROADMAP.md) | [Cronometro](docs/stopwatch.html) | [Discussions](https://github.com/VikingoK150/VikingoStream/discussions)
 
 VikingoStream es una aplicacion de streaming de pantalla y control remoto de baja latencia, con cifrado extremo a extremo en sesiones VPS/E2E, para **Windows 10/11**, **Android** y **Android TV**.
@@ -12,7 +22,7 @@ Te permite resolver tres casos de uso con dos unicos archivos (`VikingoStream.ex
 
 No necesitas abrir puertos en el router, no necesitas instalar VPNs externas como Tailscale o WireGuard y los ejecutables son 100% portables.
 
-**Descarga la ultima version (`v2.7.3`):** [GitHub Releases](https://github.com/VikingoK150/VikingoStream/releases/latest)
+**Versión local v2.8.0. Versiones publicadas:** [GitHub Releases](https://github.com/VikingoK150/VikingoStream/releases/latest)
 
 ---
 
@@ -409,6 +419,6 @@ Consulta [deploy/VPS_DEPLOY.md](deploy/VPS_DEPLOY.md) para desplegar `vikingo-re
 ### Documentacion adicional
 
 - [GUIA_USUARIO.md](GUIA_USUARIO.md): guia resumida paso a paso.
-- [ROADMAP.md](ROADMAP.md): historial completo de versiones (v1.0 a v2.7.3) y hoja de ruta Linux (`v3.0`).
+- [ROADMAP.md](ROADMAP.md): historial completo de versiones (v1.0 a v2.8.0) y hoja de ruta Linux (`v3.0`).
 - [SPEC_LOCK.md](SPEC_LOCK.md): invariantes tecnicos de latencia, red y arquitectura.
 - [deploy/VPS_DEPLOY.md](deploy/VPS_DEPLOY.md): guia de despliegue de `vikingo-rendezvous` y `vikingo-cloud` en VPS.

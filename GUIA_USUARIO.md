@@ -1,5 +1,15 @@
 # Guia de Usuario de VikingoStream
 
+## VikingoStream v2.8.0
+
+- Cambio de monitor durante la sesión: Shift+F6 en Windows, menú de sesión en Android y botón del Host Windows. Requiere dos salidas DXGI activas y permiso de teclado/ratón.
+- Modo privacidad del Host Windows: activación en vivo desde la tarjeta Host o con `--privacy-mode`. Requiere exclusión de captura de Windows 10 2004 o superior. Ctrl+Alt+Shift+P desactiva la ventana local de emergencia.
+- Fuente de audio: sistema completo por defecto; opción de aplicación visible mediante WASAPI Process Loopback (`--audio-pid PID`, compilación Windows 20348 o superior). Si falla la activación, se usa el sistema completo.
+- Las salidas DXGI asociadas a controladores virtuales conocidos aparecen con la etiqueta (Virtual). Se requiere que el controlador y la salida ya estén disponibles en Windows.
+
+Próximas versiones: v2.9 (multitáctil real, cliente Web/WebCodecs y HEVC 4:4:4 opcional); v3.0 (Host y Cliente Linux nativos).
+
+
 Guia paso a paso para personas que nunca han usado VikingoStream. Al terminar de leerla sabras que archivos necesitas, como transmitir desde tu PC (Host) y como conectarte desde otra PC, laptop o dispositivo Android.
 
 ---
@@ -17,7 +27,7 @@ VikingoStream te permite ver y controlar tu PC principal desde otro equipo, dent
 
 ---
 
-## 2. Que descargar desde GitHub Releases (`v2.7.3`)
+## 2. Archivos de distribución de v2.8.0
 
 Para un usuario normal bastan los dos archivos sueltos publicados en el Release:
 

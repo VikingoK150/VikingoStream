@@ -12,6 +12,7 @@ public final class Session implements AutoCloseable {
         void codec(int codec);
         void error(Exception e);
         void metrics(String text);
+        default void onMonitorInfo(int current,int count) {}
     }
     private final ConnectionProfile profile;private final Listener listener;
     private final DatagramSocket socket;private Socket tcp;private InetSocketAddress endpoint,vps;
@@ -19,6 +20,7 @@ public final class Session implements AutoCloseable {
     private final BlockingQueue<byte[]> controls=new LinkedBlockingQueue<>(256);
     private final FrameReassembler frames=new FrameReassembler();
     private volatile boolean running=true;private volatile byte[] gamepad;private int inputSeq;
+    public volatile int monitorCurrent,monitorCount;
     public volatile String transport="LAN";public volatile long audioPackets,keyframes,receivedFrames,droppedFrames;private volatile long rtt;
     public Session(ConnectionProfile p,Listener l)throws SocketException{profile=p;listener=l;socket=new DatagramSocket();socket.setReceiveBufferSize(4*1024*1024);socket.setSendBufferSize(4*1024*1024);socket.setSoTimeout(10);}
     private static long now(){return System.nanoTime()/1000000;}
@@ -56,7 +58,7 @@ public final class Session implements AutoCloseable {
         if(!profile.str("vps").isEmpty())remote(mode);else{
             tcp=new Socket();tcp.connect(new InetSocketAddress(profile.str("lan_ip"),profile.number("lan_port")),5000);tcp.setTcpNoDelay(true);tcp.setSoTimeout(5000);endpoint=new InetSocketAddress(profile.str("lan_ip"),profile.number("lan_port"));
         }
-        control(Wire.handshake(profile.str("token"),"VikingoStream Android"));boolean accepted=false;long deadline=now()+5000;
+        control(Wire.handshake(profile.str("token"),"VikingoStream Android [monitor-v2.8]"));boolean accepted=false;long deadline=now()+5000;
         if(tcp!=null){byte[] c=Wire.readControl(tcp.getInputStream());accepted=c[4]==2&&c[5]!=0;if(accepted)endpoint=new InetSocketAddress(endpoint.getAddress(),Wire.le(c).getShort(6)&65535);}
         else while(running&&now()<deadline&&!accepted){for(byte[] p:reliable.poll(now()))send(p);for(byte[] c:receiveControls()){if(c[4]==2){if(c[5]==0)throw new IOException("Handshake rechazado");accepted=true;}}}
         if(!accepted)throw new IOException("Handshake rechazado o sin respuesta");
@@ -91,7 +93,7 @@ public final class Session implements AutoCloseable {
         try{sendInput(Wire.gamepad(0,0,0,0,0,0,0));control(Wire.control(6));control(Wire.control(9));if(cipher!=null){long until=now()+250;while(now()<until&&!reliable.idle()){for(byte[] p:reliable.poll(now()))send(p);receiveControls();}for(int i=0;i<3;i++)send(Wire.probe(4));}}finally{close();}
     }
     private final Queue<byte[]> controlsFromTcp=new ConcurrentLinkedQueue<>();
-    private void handleControl(byte[] c)throws IOException{if(c[4]==17)listener.codec(c[5]);else if(c[4]==18)throw new IOException("El Host terminó la sesión");}
+    private void handleControl(byte[] c)throws IOException{if(c[4]==17)listener.codec(c[5]);else if(c[4]==22&&c.length==7){monitorCurrent=c[5]&255;monitorCount=c[6]&255;listener.onMonitorInfo(monitorCurrent,monitorCount);}else if(c[4]==18)throw new IOException("El Host terminó la sesión");}
     private void sendInput(byte[] data)throws Exception{send(Wire.packet(Wire.INPUT,0,0,1,inputSeq++,System.nanoTime()/1000,data));}
     private List<byte[]> receiveControls()throws Exception{List<byte[]> msgs=new ArrayList<>();try{DatagramPacket d=receive();if(!d.getSocketAddress().equals(endpoint))return msgs;byte[] p=unwrap(d,relay);if(p==null)return msgs;try{p=cipher.open(p);}catch(GeneralSecurityException e){return msgs;}Wire.Header h=new Wire.Header(p);if(h.kind==Wire.RELIABLE||h.kind==Wire.ACK)for(byte[] ack:reliable.receive(p,msgs))send(ack);}catch(SocketTimeoutException ignored){}return msgs;}
     public void stop(){running=false;}

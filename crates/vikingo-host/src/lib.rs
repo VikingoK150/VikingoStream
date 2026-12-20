@@ -7,6 +7,7 @@ mod gamepad;
 mod input;
 #[path = "../../mic_common.rs"]
 mod mic;
+mod privacy;
 mod ui;
 #[path = "../../ui_common.rs"]
 mod ui_common;
@@ -21,6 +22,9 @@ fn cli_args() -> &'static [String] {
 }
 pub fn monitor_names() -> Vec<String> {
     video_native::monitor_names()
+}
+pub fn audio_applications() -> Vec<(u32, String)> {
+    audio::applications()
 }
 pub fn mic_outputs() -> Vec<String> {
     mic::endpoint_names(false)

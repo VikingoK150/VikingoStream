@@ -99,6 +99,11 @@ function buildFields(role, profile) {
       "select",
       options(model.monitors),
     );
+    field(parent, "Fuente de audio", "audio_pid", model.audio_pid || 0, "select", [
+      {value: 0, label: "Todo el sistema (por defecto)"},
+      ...(model.audio_apps || []).map(([value,label]) => ({value,label}))
+    ]);
+    parent.append(el("p", "Los monitores virtuales compatibles, como VirtualDrivers/Virtual-Display-Driver, se detectan automáticamente. Shift+F6 cambia de monitor durante la sesión.", "muted"));
     field(
       parent,
       "Encoder",
@@ -193,7 +198,7 @@ function collect() {
   const parent = $(model.role + "Fields");
   for (const input of parent.querySelectorAll("[data-key]")) {
     const key = input.dataset.key;
-    if (["monitor", "encoder", "mic_output"].includes(key)) continue;
+    if (["monitor", "encoder", "mic_output", "audio_pid"].includes(key)) continue;
     base[key] =
       input.type === "checkbox"
         ? input.checked
@@ -209,6 +214,7 @@ function hostCommand(action) {
     send(action, {
       profile: model.profile,
       monitor: model.monitor,
+      audio_pid: model.audio_pid || 0,
       encoder: model.encoder,
       mic_output: model.mic_output,
     });
@@ -216,6 +222,7 @@ function hostCommand(action) {
   }
   const data = {
     profile: collect(),
+    audio_pid: Number($("hostFields").querySelector('[data-key="audio_pid"]').value),
     monitor: Number(
       $("hostFields").querySelector('[data-key="monitor"]').value,
     ),
@@ -275,6 +282,23 @@ function status(data) {
       ? "Detener transmisión"
       : "Iniciar transmisión";
     $("startHost").classList.toggle("danger", !!model.running);
+    $("nextMonitor").hidden = !model.running || (model.monitors || []).length < 3;
+    $("privacyMode").disabled = !model.running;
+    const privacyLog = (model.logs || "").split("\n").filter(line=>line.startsWith("[host-privacy]")).pop();
+    if (!model.running) {
+      $("privacyMode").checked = false;
+      model.privacyLog = "";
+    } else if (privacyLog && privacyLog !== model.privacyLog) {
+      $("privacyMode").checked = privacyLog.includes("WDA_EXCLUDEFROMCAPTURE verified");
+      if (privacyLog.includes("requiere Windows")) toast("Modo privacidad requiere Windows 10 2004 o superior");
+      model.privacyLog = privacyLog;
+    }
+    const monitorLog = (model.logs || "").match(/\[host-monitor\] (\d+)\/(\d+)/g)?.pop();
+    if (model.running && monitorLog) {
+      const [current,count] = monitorLog.match(/\d+/g).map(Number);
+      $("nextMonitor").textContent = "Cambiar monitor (" + (current + 1) + "/" + count + ")";
+      $("nextMonitor").hidden = count < 2;
+    }
     for (const node of $("hostFields").querySelectorAll("input,select,button"))
       node.disabled = !!model.running;
     $("saveHost").disabled = !!model.running;
@@ -365,7 +389,8 @@ $("shortcuts").onclick = () =>
       "Shift+F2 — Mouse de juego / escritorio",
       "Shift+F3 — Modo Inmersión",
       "Shift+F4 — HUD de rendimiento",
-      "Shift+F5 — Mostrar/ocultar barra Android",
+      "Shift+F5 - Mostrar/ocultar barra Android",
+      "Shift+F6 - Cambiar monitor",
       "Shift+F12 — Desconectar sesión",
     ])
       body.append(el("p", line));
@@ -394,6 +419,8 @@ $("connect").onclick = () => {
   showError("error", "");
   send("connect", { profile: collect() });
 };
+$("nextMonitor").onclick = () => send("monitor_next");
+$("privacyMode").onchange = e => send("privacy", {enabled:e.target.checked});
 $("startHost").onclick = () =>
   model.running ? send("stop") : hostCommand("start");
 $("saveHost").onclick = () => hostCommand("save");
@@ -439,6 +466,22 @@ window.receive = (message) => {
         kick.onclick = () => send("kick", { id: c.id });
         row.append(role, kick);
         list.append(row);
+      }
+      break;
+    }
+    case "audio_apps": {
+      model.audio_apps = message.data;
+      const select = $("hostFields").querySelector('[data-key="audio_pid"]');
+      if (select) {
+        const selected = select.value;
+        select.replaceChildren();
+        for (const [value,label] of [[0,"Todo el sistema (por defecto)"],...message.data]) {
+          const option = el("option",label);
+          option.value = value;
+          select.append(option);
+        }
+        select.value = selected;
+        if (select.selectedIndex < 0) select.value = "0";
       }
       break;
     }
@@ -1043,6 +1086,7 @@ function openSettings() {
     fields = $(model.role + "Fields");
   const profile = host ? model.profile : model.profiles?.[model.selected];
   if (profile) buildFields(model.role, profile);
+  if (host) send("audio_apps");
   $("minimizeTray").checked = !!model.minimize_to_tray;
   $("startupWindows").checked = !!model.startup;
   modal("Ajustes", (body) => {

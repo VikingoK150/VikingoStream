@@ -19,6 +19,9 @@ impl Injector {
         injector.monitor = crate::video_native::selected_rect();
         injector
     }
+    pub fn update_monitor(&mut self) {
+        self.monitor = crate::video_native::selected_rect();
+    }
     pub fn key(&mut self, scan: u16, extended: bool, pressed: bool) {
         let key = (scan, extended);
         let mut keys = KEYS.lock().unwrap();

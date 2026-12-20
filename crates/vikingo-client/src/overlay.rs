@@ -488,7 +488,7 @@ impl Overlays {
                 let _ = InvalidateRect(Some(self.android.hwnd), None, false);
             }
             if self.help_visible {
-                self.help.text(format!("ATAJOS DE VIKINGOSTREAM\nF11 / Alt+Enter      Pantalla completa [{}]\nShift+F2             Mouse de juego [{}]\nShift+F3              Modo Inmersion [{}]\nShift+F4             HUD de rendimiento [{}]\nShift+F1             Mostrar / ocultar ayuda\nShift+F5             Barra Android\nShift+F12             Desconectar sesion",on(fullscreen),on(relative),on(immersion),on(self.hud_visible)));
+                self.help.text(format!("ATAJOS DE VIKINGOSTREAM\nF11 / Alt+Enter      Pantalla completa [{}]\nShift+F2             Mouse de juego [{}]\nShift+F3              Modo Inmersion [{}]\nShift+F4             HUD de rendimiento [{}]\nShift+F1             Mostrar / ocultar ayuda\nShift+F5             Barra Android\nShift+F6             Cambiar monitor\nShift+F12             Desconectar sesion",on(fullscreen),on(relative),on(immersion),on(self.hud_visible)));
             }
             self.help.place(
                 (

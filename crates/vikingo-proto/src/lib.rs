@@ -142,6 +142,13 @@ pub enum ControlMsg {
     TextInput {
         text: String,
     },
+    SwitchMonitor {
+        index: u8,
+    },
+    MonitorInfo {
+        current: u8,
+        count: u8,
+    },
     StopVideo,
     RequestKeyframe,
     StartAudio {
@@ -242,6 +249,10 @@ impl ControlMsg {
                 }
                 payload.push(20);
                 payload.extend_from_slice(text.as_bytes());
+            }
+            Self::SwitchMonitor { index } => payload.extend_from_slice(&[21, *index]),
+            Self::MonitorInfo { current, count } => {
+                payload.extend_from_slice(&[22, *current, *count])
             }
             Self::StopVideo => payload.push(6),
             Self::RequestKeyframe => payload.push(7),
@@ -395,6 +406,11 @@ impl ControlMsg {
                 text: String::from_utf8(buf[1..].to_vec()).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidData, "invalid text input UTF-8")
                 })?,
+            }),
+            21 if buf.len() == 2 => Ok(Self::SwitchMonitor { index: buf[1] }),
+            22 if buf.len() == 3 && buf[1] < buf[2] => Ok(Self::MonitorInfo {
+                current: buf[1],
+                count: buf[2],
             }),
             6 => Ok(Self::StopVideo),
             7 => Ok(Self::RequestKeyframe),
@@ -560,6 +576,11 @@ mod tests {
                 height: 1080,
                 fps: 60,
                 bitrate_mbps: 20,
+            },
+            ControlMsg::SwitchMonitor { index: 255 },
+            ControlMsg::MonitorInfo {
+                current: 1,
+                count: 2,
             },
             ControlMsg::StopVideo,
             ControlMsg::RequestKeyframe,

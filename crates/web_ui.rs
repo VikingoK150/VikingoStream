@@ -81,6 +81,7 @@ impl Profiles {
 struct HostConfig {
     profile: ConnectionProfile,
     monitor: usize,
+    audio_pid: u32,
     encoder: String,
     mic_output: String,
 }
@@ -141,6 +142,7 @@ impl HostConfig {
         let config = Self {
             profile,
             monitor: ini.get("monitor", "0").parse().unwrap_or(0),
+            audio_pid: 0,
             encoder: ini.get("encoder", "auto").into(),
             mic_output: ini.get("mic_output", "").into(),
         };
@@ -186,6 +188,9 @@ fn args_for(p: &ConnectionProfile, host: Option<&HostConfig>) -> Vec<String> {
             config.encoder.clone(),
             "--ui-stop-stdin".into(),
         ];
+        if config.audio_pid > 0 {
+            a.extend(["--audio-pid".into(), config.audio_pid.to_string()]);
+        }
         if config.monitor > 0 {
             a.extend(["--monitor".into(), (config.monitor - 1).to_string()]);
         }
@@ -347,6 +352,8 @@ struct Request {
     #[serde(default)]
     monitor: usize,
     #[serde(default)]
+    audio_pid: u32,
+    #[serde(default)]
     encoder: String,
     #[serde(default)]
     mic_output: String,
@@ -486,6 +493,8 @@ impl Launcher {
         if let Some(host) = &self.host {
             data["profile"] = json!(host.profile);
             data["monitor"] = json!(host.monitor);
+            data["audio_pid"] = json!(host.audio_pid);
+            data["audio_apps"] = json!(vikingo_host::audio_applications());
             data["encoder"] = json!(host.encoder);
             data["mic_output"] = json!(host.mic_output);
         }
@@ -521,6 +530,7 @@ impl Launcher {
         let config = HostConfig {
             profile: p,
             monitor: request.monitor.min(self.monitors.len().saturating_sub(1)),
+            audio_pid: request.audio_pid,
             encoder: request.encoder.clone(),
             mic_output: request.mic_output.clone(),
         };
@@ -861,6 +871,26 @@ impl Launcher {
                     }
                 }
             }
+            "audio_apps" => {
+                if self.role == Role::Host {
+                    emit(
+                        view,
+                        json!({"kind":"audio_apps","data":vikingo_host::audio_applications()}),
+                    );
+                }
+            }
+            "monitor_next" | "privacy" => {
+                if self.role != Role::Host {
+                    return Err("Acción exclusiva del host.".into());
+                }
+                let session = self.running.as_mut().ok_or("Host detenido")?;
+                let command = if request.action == "monitor_next" {
+                    "MONITOR 255".into()
+                } else {
+                    format!("PRIVACY {}", u8::from(request.enabled))
+                };
+                session.command(&command).map_err(|e| e.to_string())?;
+            }
             "perm" | "kick" => {
                 if self.role != Role::Host {
                     return Err("Acción exclusiva del host.".into());
@@ -1065,7 +1095,7 @@ impl Launcher {
     }
 }
 pub fn runtime_error(error: &dyn std::fmt::Display) {
-    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.7.3.\n\n{error}"));
+    let message=crate::ui_common::wide(&format!("No se pudo iniciar Microsoft Edge WebView2. Instala Microsoft Edge WebView2 Runtime para usar el launcher v2.8.0.\n\n{error}"));
     unsafe {
         let _ = MessageBoxW(
             None,
@@ -1146,7 +1176,7 @@ pub fn run(
         })
         .build();
     let window = WindowBuilder::new()
-        .with_title("VikingoStream v2.7.3")
+        .with_title("VikingoStream v2.8.0")
         .with_inner_size(LogicalSize::new(960., 700.))
         .with_min_inner_size(LogicalSize::new(560., 520.))
         .with_theme(Some(Theme::Dark))

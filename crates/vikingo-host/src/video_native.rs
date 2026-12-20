@@ -36,6 +36,7 @@ pub struct NativeStream {
     key: Arc<AtomicBool>,
     bitrate: Arc<std::sync::atomic::AtomicU8>,
     worker: Option<thread::JoinHandle<()>>,
+    monitor: mpsc::Sender<(usize, mpsc::SyncSender<Result<()>>)>,
 }
 impl NativeStream {
     pub fn start(
@@ -54,6 +55,7 @@ impl NativeStream {
         let requested_bitrate = Arc::new(std::sync::atomic::AtomicU8::new(bitrate));
         let bitrate_worker = requested_bitrate.clone();
         let (tx, rx) = mpsc::sync_channel(1);
+        let (monitor, monitor_requests) = mpsc::channel();
         let worker = thread::spawn(move || unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             let init = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -66,20 +68,26 @@ impl NativeStream {
                 CoUninitialize();
                 return;
             }
-            let pipeline = Pipeline::new(fps, bitrate, width, height, codec).or_else(|error| {
-                if codec == 1 {
-                    eprintln!("[host-video] HEVC unavailable, fallback H.264: {error}");
-                    Pipeline::new(fps, bitrate, width, height, 0)
-                } else {
-                    Err(error)
-                }
-            });
+            let pipeline =
+                Pipeline::new(fps, bitrate, width, height, codec, None).or_else(|error| {
+                    if codec == 1 {
+                        eprintln!("[host-video] HEVC unavailable, fallback H.264: {error}");
+                        Pipeline::new(fps, bitrate, width, height, 0, None)
+                    } else {
+                        Err(error)
+                    }
+                });
             match pipeline {
                 Ok(mut pipeline) => {
                     let _ = tx.send(Ok(pipeline.codec));
-                    if let Err(error) =
-                        pipeline.run(socket, addr, stop_worker, key_worker, bitrate_worker)
-                    {
+                    if let Err(error) = pipeline.run(
+                        socket,
+                        addr,
+                        stop_worker,
+                        key_worker,
+                        bitrate_worker,
+                        monitor_requests,
+                    ) {
                         eprintln!(
                             "[host-video] native runtime failure HRESULT=0x{:08X}: {error}",
                             error.code().0 as u32
@@ -100,6 +108,7 @@ impl NativeStream {
                 key,
                 bitrate: requested_bitrate,
                 worker: Some(worker),
+                monitor,
             }),
             Ok(Err(e)) => {
                 let _ = worker.join();
@@ -110,6 +119,13 @@ impl NativeStream {
                 Err(Error::from_hresult(E_FAIL))
             }
         }
+    }
+    pub fn switch_monitor(&self, index: usize) -> Result<()> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.monitor
+            .send((index, reply))
+            .map_err(|_| Error::from_hresult(E_FAIL))?;
+        result.recv().map_err(|_| Error::from_hresult(E_FAIL))?
     }
     pub fn set_bitrate(&self, value: u8) {
         self.bitrate.store(value, Ordering::Release);
@@ -501,10 +517,20 @@ struct Pipeline {
     time: i64,
 }
 impl Pipeline {
-    fn new(fps: u8, bitrate: u8, width: u32, height: u32, codec: u8) -> Result<Self> {
+    fn new(
+        fps: u8,
+        bitrate: u8,
+        width: u32,
+        height: u32,
+        codec: u8,
+        monitor: Option<usize>,
+    ) -> Result<Self> {
         unsafe {
             let outputs = active_outputs()?;
-            let index = selected_index(&outputs)?;
+            let index = match monitor {
+                Some(index) => index,
+                None => selected_index(&outputs)?,
+            };
             let (adapter, output, _) = outputs.into_iter().nth(index).ok_or_else(|| {
                 Error::new(DXGI_ERROR_NOT_FOUND, "selected monitor is not active")
             })?;
@@ -934,6 +960,7 @@ impl Pipeline {
         stop: Arc<AtomicBool>,
         force: Arc<AtomicBool>,
         requested_bitrate: Arc<std::sync::atomic::AtomicU8>,
+        monitor_requests: mpsc::Receiver<(usize, mpsc::SyncSender<Result<()>>)>,
     ) -> Result<()> {
         let start = Instant::now();
         let mut tick = start;
@@ -949,6 +976,26 @@ impl Pipeline {
         let mut max_enc_ms = 0.0_f64;
         while !stop.load(Ordering::Acquire) {
             let desired = requested_bitrate.load(Ordering::Acquire);
+            if let Ok((index, reply)) = monitor_requests.try_recv() {
+                let result = Self::new(
+                    self.fps,
+                    desired,
+                    self.width,
+                    self.height,
+                    self.codec,
+                    Some(index),
+                )
+                .map(|pipeline| {
+                    *self = pipeline;
+                    timestamps.clear();
+                    ready = self.events.is_none();
+                    due = Instant::now();
+                    active_bitrate = desired;
+                    force.store(true, Ordering::Release);
+                    ACTIVE_MONITOR.store(index, Ordering::Release);
+                });
+                let _ = reply.send(result);
+            }
             if desired != active_bitrate {
                 if let Ok(api) = self.transform.cast::<ICodecAPI>() {
                     let changed = set_u32(
@@ -1253,7 +1300,7 @@ fn bgra_to_nv12_shader_exact() -> Result<()> {
         Ok(())
     }
 }
-fn active_outputs() -> Result<Vec<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)>> {
+pub(crate) fn active_outputs() -> Result<Vec<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)>> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
         let mut outputs = Vec::new();
@@ -1279,17 +1326,65 @@ pub fn monitor_names() -> Vec<String> {
         .unwrap_or_default()
         .iter()
         .enumerate()
-        .map(|(i, (_, _, desc))| {
+        .map(|(i, (adapter, _, desc))| {
             let name = String::from_utf16_lossy(&desc.DeviceName)
                 .trim_end_matches('\0')
                 .to_string();
             let r = desc.DesktopCoordinates;
-            format!("{i}: {name} ({}x{})", r.right - r.left, r.bottom - r.top)
+            let description = unsafe { adapter.GetDesc1() }
+                .ok()
+                .map(|d| String::from_utf16_lossy(&d.Description))
+                .unwrap_or_default();
+            let mut identity = format!("{description} {name}");
+            use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+            for index in 0.. {
+                let mut monitor = DISPLAY_DEVICEW {
+                    cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                    ..Default::default()
+                };
+                if !unsafe {
+                    EnumDisplayDevicesW(
+                        windows::core::PCWSTR(desc.DeviceName.as_ptr()),
+                        index,
+                        &mut monitor,
+                        0,
+                    )
+                }
+                .as_bool()
+                {
+                    break;
+                }
+                identity.push_str(&String::from_utf16_lossy(&monitor.DeviceString));
+                identity.push_str(&String::from_utf16_lossy(&monitor.DeviceID));
+            }
+            let identity = identity.to_lowercase();
+            let virtual_display = [
+                "virtual display",
+                "iddsample",
+                "mtt",
+                "parsec virtual",
+                "indirect display",
+            ]
+            .iter()
+            .any(|term| identity.contains(term));
+            format!(
+                "Monitor {} - {}x{}{}",
+                i + 1,
+                r.right - r.left,
+                r.bottom - r.top,
+                if virtual_display { " (Virtual)" } else { "" }
+            )
         })
         .collect()
 }
 
-fn selected_index(outputs: &[(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)]) -> Result<usize> {
+pub(crate) fn selected_index(
+    outputs: &[(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)],
+) -> Result<usize> {
+    let live = ACTIVE_MONITOR.load(Ordering::Acquire);
+    if live < outputs.len() {
+        return Ok(live);
+    }
     let args: Vec<String> = crate::cli_args().to_vec();
     let requested = args
         .windows(2)
@@ -1312,6 +1407,13 @@ fn selected_index(outputs: &[(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)]) -
         ));
     }
     Ok(index)
+}
+pub(crate) static ACTIVE_MONITOR: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+pub(crate) fn monitor_info() -> Option<(u8, u8)> {
+    let outputs = active_outputs().ok()?;
+    let index = selected_index(&outputs).ok()?;
+    Some((u8::try_from(index).ok()?, u8::try_from(outputs.len()).ok()?))
 }
 pub fn selected_rect() -> Option<RECT> {
     let outputs = active_outputs().ok()?;

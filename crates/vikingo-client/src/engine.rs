@@ -16,7 +16,7 @@ fn android_view_only_handshake() {
 
 fn client_name() -> String {
     format!(
-        "VikingoStream/2.5:{}",
+        "VikingoStream/2.5:{} [monitor-v2.8]",
         std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Cliente".into())
     )
 }
@@ -104,7 +104,7 @@ fn load_test() {
     let mut recv_buf = [0u8; 2048];
     let t0 = Instant::now();
     for seq in 0..20u32 {
-        let seq = if seq == 0 { cookie } else { seq };
+        let seq = if rtts_ms.is_empty() { cookie } else { seq };
         let sent_us = t0.elapsed().as_micros() as u64;
         let hdr = UdpHeader {
             kind: UdpKind::Ping,
@@ -551,11 +551,15 @@ fn run_session(
     let kicked_rx = kicked.clone();
     let cursor_shape = Arc::new(std::sync::atomic::AtomicU8::new(1));
     let cursor_rx = cursor_shape.clone();
+    let (monitor_tx, monitor_rx) = std::sync::mpsc::channel();
     let reader_worker = std::thread::spawn(move || {
         while let Ok(message) = ControlMsg::read_from(&mut reader) {
             if message == ControlMsg::Kicked {
                 kicked_rx.store(true, Ordering::Release);
                 break;
+            }
+            if let ControlMsg::MonitorInfo { current, count } = &message {
+                let _ = monitor_tx.send((*current, *count));
             }
             if let ControlMsg::CursorShape { kind } = &message {
                 cursor_rx.store(*kind, Ordering::Relaxed);
@@ -705,6 +709,7 @@ fn run_session(
     let mut bitrate_policy = vikingo_proto::v11::AdaptiveBitrate::new(adaptive, bitrate, floor);
     let mut prev_packets = 0;
     let mut prev_lost = 0;
+    let mut last_monitor = None;
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         while bench.map_or(true, |seconds| {
             !measuring || began.elapsed() < Duration::from_secs(seconds)
@@ -713,6 +718,15 @@ fn run_session(
                 return Err("video startup timeout".into());
             }
             if let Some(r) = renderer.as_mut() {
+                for (current, count) in monitor_rx.try_iter() {
+                    if last_monitor.is_some_and(|old| old != current) {
+                        r.notify(&format!("Monitor {}/{}", current + 1, count));
+                    }
+                    last_monitor = Some(current);
+                    if let Some(input) = capture.as_mut() {
+                        input.enable_monitor_switch(count);
+                    }
+                }
                 if capture.is_some() {
                     r.set_host_cursor(cursor_shape.load(Ordering::Relaxed));
                 }

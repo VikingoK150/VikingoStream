@@ -51,6 +51,7 @@ struct Client {
     endpoint: Option<SocketAddr>,
     cookie: u32,
     legacy_udp: bool,
+    monitor_info: bool,
     connection: TcpStream,
     writer: Arc<Mutex<TcpStream>>,
     gamepad_slot: Option<usize>,
@@ -76,6 +77,81 @@ struct ClientRegistry {
     format: Option<(u16, u16, u8, u8)>,
 }
 impl ClientRegistry {
+    fn send_monitor_info(&self, id: Option<u32>) {
+        if let Some((current, count)) = video_native::monitor_info() {
+            println!("[host-monitor] {current}/{count}");
+            for client in &self.clients {
+                if client.monitor_info && client.video_active && id.is_none_or(|id| id == client.id)
+                {
+                    let _ = ControlMsg::MonitorInfo { current, count }
+                        .write_to(&mut *client.writer.lock().unwrap());
+                }
+            }
+        }
+    }
+    fn switch_monitor(&mut self, requested: u8, socket: Arc<UdpSocket>) {
+        use std::sync::atomic::Ordering;
+        let Some((current, count)) = video_native::monitor_info() else {
+            return;
+        };
+        let next = if requested == 255 {
+            (current + 1) % count
+        } else {
+            requested
+        };
+        if next >= count || next == current {
+            return;
+        }
+        if let Some(video::Backend::Native(native)) = &self.video {
+            if let Err(error) = native.switch_monitor(next as usize) {
+                eprintln!("[host-monitor] {error}");
+                return;
+            }
+        } else if let (Some(old), Some((width, height, fps, bitrate))) =
+            (self.video.take(), self.format)
+        {
+            let codec = old.codec();
+            drop(old);
+            video_native::ACTIVE_MONITOR.store(next as usize, Ordering::Release);
+            let start = |index| {
+                video_native::ACTIVE_MONITOR.store(index as usize, Ordering::Release);
+                video::Backend::start(
+                    socket.clone(),
+                    self.video_targets.clone(),
+                    fps,
+                    bitrate,
+                    width as u32,
+                    height as u32,
+                    codec,
+                )
+                .and_then(|video| {
+                    if video.codec() == codec {
+                        Ok(video)
+                    } else {
+                        Err(std::io::Error::other("codec changed"))
+                    }
+                })
+            };
+            self.video = match start(next) {
+                Ok(video) => Some(video),
+                Err(error) => {
+                    eprintln!("[host-monitor] {error}");
+                    start(current).ok()
+                }
+            };
+        } else {
+            video_native::ACTIVE_MONITOR.store(next as usize, Ordering::Release);
+        }
+        for client in &mut self.clients {
+            if let Some(input) = &mut client.input {
+                input.update_monitor();
+            }
+        }
+        if let Some(video) = &self.video {
+            video.request_keyframe();
+        }
+        self.send_monitor_info(None);
+    }
     fn free_slot(&self) -> Option<usize> {
         (0..4).find(|slot| !self.clients.iter().any(|c| c.gamepad_slot == Some(*slot)))
     }
@@ -212,11 +288,13 @@ fn handle_client(
     let name = client_name
         .strip_prefix("VikingoStream/2.5:")
         .unwrap_or(&client_name)
+        .trim_end_matches(" [monitor-v2.8]")
         .to_owned();
     state.clients.push(Client {
         id,
         name,
         legacy_udp,
+        monitor_info: client_name.ends_with(" [monitor-v2.8]"),
         peer: peer.ip(),
         endpoint: None,
         cookie,
@@ -353,6 +431,7 @@ fn handle_client(
                         println!("[host-video] requested HEVC unavailable; fallback H.264");
                     }
                 }
+                state.send_monitor_info(Some(id));
                 if clipboard_enabled {
                     {
                         let mut targets = state.clipboard_writers.lock().unwrap();
@@ -369,6 +448,9 @@ fn handle_client(
                 if cursor.is_none() && state.clients[index].allow_input {
                     cursor = Some(cursor::CursorSession::start(writer.clone()));
                 }
+            }
+            ControlMsg::SwitchMonitor { index: requested } if state.clients[index].allow_input => {
+                state.switch_monitor(requested, udp_sock.clone());
             }
             ControlMsg::StartAudio {
                 sample_rate: 48000,
@@ -528,13 +610,33 @@ pub fn run_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     socket2::SockRef::from(&*udp).set_send_buffer_size(4 * 1024 * 1024)?;
     println!("[host] VikingoStream Host Stage 1 listening on {bind} (TCP+UDP)");
 
+    let privacy = Arc::new(Mutex::new(None));
+    if crate::cli_args().iter().any(|arg| arg == "--privacy-mode") {
+        set_privacy(&mut privacy.lock().unwrap(), true);
+    }
     let registry = Arc::new(Mutex::new(ClientRegistry::default()));
     let udp_registry = registry.clone();
     let udp_rx = udp.clone();
     thread::spawn(move || {
         let mut buf = [0u8; 2048];
         let mut resp = [0u8; UDP_HEADER_LEN];
-        while let Ok((len, src)) = udp_rx.recv_from(&mut buf) {
+        loop {
+            let (len, src) = match udp_rx.recv_from(&mut buf) {
+                Ok(packet) => packet,
+                // Windows reports ICMP port-unreachable when a client closes its UDP socket.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue
+                }
+                Err(error) => {
+                    eprintln!("[host] UDP receive: {error}");
+                    break;
+                }
+            };
             let Ok(hdr) = UdpHeader::decode(&buf[..len]) else {
                 continue;
             };
@@ -654,6 +756,8 @@ pub fn run_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if crate::cli_args().iter().any(|arg| arg == "--ui-stop-stdin") {
         let flag = shutdown.clone();
         let registry = registry.clone();
+        let control_udp = udp.clone();
+        let privacy = privacy.clone();
         thread::spawn(move || {
             use std::io::BufRead;
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -670,6 +774,12 @@ pub fn run_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     ["KICK", id] => {
                         if let Ok(id) = id.parse() {
                             state.kick(id);
+                        }
+                    }
+                    ["PRIVACY", value] => set_privacy(&mut privacy.lock().unwrap(), *value == "1"),
+                    ["MONITOR", index] => {
+                        if let Ok(index) = index.parse() {
+                            state.switch_monitor(index, control_udp.clone());
                         }
                     }
                     ["STOP"] | ["stop"] => break,
@@ -707,6 +817,20 @@ pub fn run_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn set_privacy(privacy: &mut Option<privacy::Privacy>, enabled: bool) {
+    privacy.take();
+    if !enabled {
+        println!("[host-privacy] disabled");
+    }
+    if enabled {
+        match privacy::Privacy::start() {
+            Ok(window) => *privacy = Some(window),
+            Err(error) => eprintln!(
+                "[host-privacy] Modo privacidad requiere Windows 10 2004 o superior: {error}"
+            ),
+        }
+    }
+}
 struct TimerResolution(bool);
 impl TimerResolution {
     fn new() -> Self {
@@ -745,6 +869,10 @@ fn udp_fanout_to_two_receivers() {
 
 #[test]
 fn registry_capacity_permissions_and_kick() {
+    let privacy = Arc::new(Mutex::new(None));
+    if crate::cli_args().iter().any(|arg| arg == "--privacy-mode") {
+        set_privacy(&mut privacy.lock().unwrap(), true);
+    }
     let registry = Arc::new(Mutex::new(ClientRegistry::default()));
     let udp = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

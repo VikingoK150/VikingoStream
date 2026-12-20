@@ -32,6 +32,7 @@ public final class Wire {
         return control(5,le(6).putShort((short)width).putShort((short)height).put((byte)fps).put((byte)bitrate).array());
     }
     public static byte[] video(int width,int height,int fps,int bitrate,int codec){return control(16,le(7).putShort((short)width).putShort((short)height).put((byte)fps).put((byte)bitrate).put((byte)codec).array());}
+    public static byte[] switchMonitor(int index){return control(21,new byte[]{(byte)index});}
     public static byte[] audio(){return control(8,le(8).putInt(48000).putShort((short)2).putShort((short)5).array());}
     public static byte[] key(int scancode,boolean ext,boolean down){return control(10,le(4).putShort((short)scancode).put((byte)(ext?1:0)).put((byte)(down?1:0)).array());}
     public static byte[] readControl(InputStream in)throws IOException{

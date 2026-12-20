@@ -29,11 +29,8 @@ impl VideoStream {
                 "fps and bitrate must be positive",
             ));
         }
-        let args: Vec<String> = crate::cli_args().to_vec();
-        let monitor = args
-            .windows(2)
-            .find(|pair| pair[0] == "--monitor")
-            .and_then(|pair| pair[1].parse::<usize>().ok())
+        let monitor = crate::video_native::monitor_info()
+            .map(|(index, _)| index)
             .unwrap_or(0);
         let fps = fps.to_string();
         let rate = format!("{bitrate}M");

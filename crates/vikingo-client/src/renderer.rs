@@ -390,6 +390,11 @@ impl Renderer {
                                     self.update_modes(input);
                                 }
                             }
+                            Shortcut::SwitchMonitor => {
+                                if let Some(input) = input.as_deref() {
+                                    input.switch_monitor();
+                                }
+                            }
                             Shortcut::Disconnect => return false,
                             Shortcut::Mouse | Shortcut::Immersion => {
                                 if shortcut == Shortcut::Mouse && self.overlays.android_visible {

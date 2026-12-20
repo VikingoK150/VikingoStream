@@ -2,7 +2,7 @@
 
 Registro de hitos completados y mejoras planificadas (`SPEC_LOCK.md` sigue gobernando los invariantes del motor de streaming).
 
-## Completado (v1.0 a v2.7.3)
+## Completado (v1.0 a v2.8.0)
 
 - **v1.0 - v1.2 (Motor LAN de baja latencia):**
   - Encoder nativo `NATIVE_DXGI_MF` (DXGI + shader HLSL BGRA a NV12 BT.709 Studio + Media Foundation H.264 CBR, pool de 6 texturas, GOP 300, fallback FFmpeg AMF sin sleep).
@@ -56,7 +56,19 @@ Registro de hitos completados y mejoras planificadas (`SPEC_LOCK.md` sigue gober
 
 ---
 
+## VikingoStream v2.8.0
+
+- Cambio de monitor durante la sesión: Shift+F6 en Windows, menú de sesión en Android y botón del Host Windows. Requiere dos salidas DXGI activas y permiso de teclado/ratón.
+- Modo privacidad del Host Windows: activación en vivo desde la tarjeta Host o con `--privacy-mode`. Requiere exclusión de captura de Windows 10 2004 o superior. Ctrl+Alt+Shift+P desactiva la ventana local de emergencia.
+- Fuente de audio: sistema completo por defecto; opción de aplicación visible mediante WASAPI Process Loopback (`--audio-pid PID`, compilación Windows 20348 o superior). Si falla la activación, se usa el sistema completo.
+- Las salidas DXGI asociadas a controladores virtuales conocidos aparecen con la etiqueta (Virtual). Se requiere que el controlador y la salida ya estén disponibles en Windows.
+
 ## Proximas fases planificadas
+
+### v2.9 - Entrada y clientes adicionales
+- Multitáctil real con InjectTouchInput.
+- Cliente Web con WebCodecs.
+- HEVC 4:4:4 opcional en GPU compatible.
 
 ### v3.0 - Soporte nativo Linux (Cliente y Host)
 - **Cliente:** decodificacion hardware (`VA-API` / `Vulkan Video`), audio `PipeWire`, mandos con `gilrs`.
